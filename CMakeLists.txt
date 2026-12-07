@@ -18,7 +18,7 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt5 5.15 REQUIRED COMPONENTS Widgets Network Concurrent Qml Quick QuickWidgets)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Widgets Network DBus Concurrent Qml Quick QuickWidgets)
 
 add_executable(totaler
     src/main.cpp
@@ -34,9 +34,10 @@ add_executable(totaler
     src/sshconnect.cpp
     src/docker.cpp
     src/terminalwidget.cpp
+    src/filemanager1.cpp
     resources.qrc
 )
-target_link_libraries(totaler PRIVATE Qt5::Widgets Qt5::Network Qt5::Concurrent Qt5::Qml Qt5::Quick Qt5::QuickWidgets)
+target_link_libraries(totaler PRIVATE Qt5::Widgets Qt5::Network Qt5::DBus Qt5::Concurrent Qt5::Qml Qt5::Quick Qt5::QuickWidgets)
 
 include(GNUInstallDirs)
 install(TARGETS totaler RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

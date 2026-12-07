@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "filemanager1.h"
 #include "settingsdialog.h"
 
 #include <QApplication>
@@ -110,6 +111,10 @@ int main(int argc, char *argv[])
     w.show();
     if (!openPath.isEmpty())
         w.openLocation(openPath);
+
+    // "Pokaz w folderze" (przegladarki itd.) przez org.freedesktop.FileManager1
+    FileManager1::setActivation(AppSettings::load().fileManagerService);
+    FileManager1::start(&w);
 
     QObject::connect(&server, &QLocalServer::newConnection, [&]() {
         while (QLocalSocket *c = server.nextPendingConnection()) {

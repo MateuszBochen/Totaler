@@ -22,6 +22,7 @@ public:
     void bringToFront();
     // Otwiera katalog (albo katalog pliku, z kursorem na pliku) w aktywnym panelu.
     void openLocation(const QString &path);
+    void showLocationProperties(const QString &path);
 
 protected:
     void closeEvent(QCloseEvent *event) override;

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "filemanager1.h"
 #include "appfinder.h"
 #include "docker.h"
 #include "filepanel.h"
@@ -8,6 +9,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QTimer>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QCursor>
@@ -657,6 +659,7 @@ void MainWindow::showSettings()
     const AppSettings old = m_settings;
     m_settings = dlg.result();
     m_settings.save();
+    FileManager1::setActivation(m_settings.fileManagerService);
 
     if (m_settings.defaultSize != old.defaultSize) {
         if (isMaximized() || isFullScreen())
@@ -1003,4 +1006,10 @@ void MainWindow::openLocation(const QString &path)
     else
         return;
     active()->focusView();
+}
+
+void MainWindow::showLocationProperties(const QString &path)
+{
+    openLocation(path);
+    QTimer::singleShot(0, this, &MainWindow::showProperties);
 }

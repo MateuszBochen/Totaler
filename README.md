@@ -69,7 +69,14 @@ xdg-mime default org.gnome.Nautilus.desktop inode/directory  # GNOME
 
 Totaler also accepts a path on the command line: `totaler ~/Downloads` or `totaler file:///etc/hosts`. For a file, it opens the containing folder with the cursor on that file.
 
-> Note: some applications (for example "Show in folder" in Firefox and Chrome) don't look up the default application. They call the D-Bus service `org.freedesktop.FileManager1` instead, which Totaler doesn't provide yet. In those places the system file manager still opens.
+### "Show in folder" (browsers, Thunderbird, Steam…)
+
+Some applications, such as "Show in folder" in Chrome and Firefox, don't use the default application. They call the D-Bus service `org.freedesktop.FileManager1` instead. Totaler provides this service, and it works automatically:
+
+- On its first start, Totaler creates `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service`. From then on, D-Bus starts Totaler whenever it isn't running. If Totaler is already running, the folder opens in the existing window with the cursor on the file.
+- **Exception:** an open Dolphin window holds the service, and Dolphin answers until you close it. Totaler then takes over.
+- You can turn this off in *Settings → "Show in folder" from other applications opens Totaler*. Turning it off removes the file, and Dolphin answers again.
+- If Totaler is uninstalled while the file still exists, it falls back to starting Dolphin, so "Show in folder" keeps working.
 
 ## Keyboard shortcuts
 

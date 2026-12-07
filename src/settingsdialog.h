@@ -14,6 +14,7 @@ struct AppSettings
     bool rememberGeometry = true;
     int opacity = 100; // procent
     bool showHidden = false;
+    bool fileManagerService = true; // "Pokaz w folderze" z przegladarek itd. otwiera Totaler
 
     static AppSettings load();
     void save() const;
@@ -37,4 +38,5 @@ private:
     QSlider *m_opacity;
     QLabel *m_opacityLabel;
     QCheckBox *m_hidden;
+    QCheckBox *m_fmService;
 };

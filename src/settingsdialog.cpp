@@ -21,6 +21,7 @@ AppSettings AppSettings::load()
     a.rememberGeometry = s.value("rememberGeometry", a.rememberGeometry).toBool();
     a.opacity = qBound(30, s.value("opacity", a.opacity).toInt(), 100);
     a.showHidden = s.value("showHidden", a.showHidden).toBool();
+    a.fileManagerService = s.value("fileManagerService", a.fileManagerService).toBool();
     return a;
 }
 
@@ -31,6 +32,7 @@ void AppSettings::save() const
     s.setValue("rememberGeometry", rememberGeometry);
     s.setValue("opacity", opacity);
     s.setValue("showHidden", showHidden);
+    s.setValue("fileManagerService", fileManagerService);
 }
 
 SettingsDialog::SettingsDialog(const AppSettings &cur, QWidget *window)
@@ -96,6 +98,11 @@ SettingsDialog::SettingsDialog(const AppSettings &cur, QWidget *window)
     m_hidden->setChecked(cur.showHidden);
     auto *filesLay = new QVBoxLayout(filesBox);
     filesLay->addWidget(m_hidden);
+    m_fmService = new QCheckBox(tr("„Pokaż w folderze” z innych programów otwiera Totaler"), filesBox);
+    m_fmService->setToolTip(tr("Przeglądarki, Thunderbird, Steam itd. otworzą folder w Totalerze zamiast w Dolphinie.\n"
+                               "Jeśli otwarte jest okno Dolphina, pierwszeństwo ma Dolphin, dopóki go nie zamkniesz."));
+    m_fmService->setChecked(cur.fileManagerService);
+    filesLay->addWidget(m_fmService);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -124,5 +131,6 @@ AppSettings SettingsDialog::result() const
     a.rememberGeometry = m_remember->isChecked();
     a.opacity = m_opacity->value();
     a.showHidden = m_hidden->isChecked();
+    a.fileManagerService = m_fmService->isChecked();
     return a;
 }
