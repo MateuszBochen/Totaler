@@ -151,13 +151,15 @@ cmake --build build -j
 
 The `.github/workflows/build-deb.yml` workflow builds the `.deb` package on Ubuntu 24.04:
 
-- **Pushes to `master` and pull requests:** a test package versioned `0.1.0+ciN`. Download it from the *Actions* tab: pick a run, then *Artifacts*.
-- **`v*` tags:** a GitHub *Release* with the `.deb` attached. The package version comes from the tag:
+- **Pushes to `master` don't trigger anything.**
+- **`v*` tags:** a GitHub *Release* with the `.deb` attached. The package version comes from the tag (`v0.2.0` and `v.0.2.0` both give `0.2.0`):
 
   ```bash
   git tag v0.2.0
   git push origin v0.2.0
   ```
+
+- **Manual run** (*Actions → Build .deb → Run workflow*): a test package versioned `0.1.0+ciN`, no release. Download it from the run's *Artifacts* section.
 
 The default version for local builds is set in `CMakeLists.txt` (`TOTALER_VERSION`).
 
