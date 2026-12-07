@@ -23,6 +23,7 @@ One window, a single application instance, everything reachable from the keyboar
   - clipboard compatible with Dolphin and Nautilus.
 - **Context menu** with "Open with", properties and copy path.
 - **Settings** (gear icon in the bottom-right corner): default window size, opacity, hidden files.
+- **Multiple windows.** Every launch opens a new window by default. Turn off *Settings → Allow multiple windows* for a single window, as in Total Commander: later launches then switch to the open window.
 - **Resizable columns.** Widths are remembered separately for each panel.
 
 ## Installation
@@ -44,7 +45,7 @@ Docker support needs `docker` in your `PATH` and access to it without `sudo` (th
 
 ## Totaler as the default file manager
 
-Once set, Totaler opens folders instead of Dolphin or Nautilus: a folder clicked on the desktop, "Open folder" after a download, a drive in a notification. If Totaler is already running, the folder opens in the active panel of the existing window, without starting a second instance.
+Once set, Totaler opens folders instead of Dolphin or Nautilus: a folder clicked on the desktop, "Open folder" after a download, a drive in a notification. With *Allow multiple windows* on (the default), each folder opens in a new window. With it off, the folder opens in the active panel of the existing window.
 
 **KDE Plasma:** *System Settings → Applications → Default Applications → File manager* → choose **Totaler**.
 

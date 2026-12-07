@@ -19,6 +19,7 @@ AppSettings AppSettings::load()
     AppSettings a;
     a.defaultSize = s.value("defaultSize", a.defaultSize).toSize();
     a.rememberGeometry = s.value("rememberGeometry", a.rememberGeometry).toBool();
+    a.multipleWindows = s.value("multipleWindows", a.multipleWindows).toBool();
     a.opacity = qBound(30, s.value("opacity", a.opacity).toInt(), 100);
     a.showHidden = s.value("showHidden", a.showHidden).toBool();
     a.fileManagerService = s.value("fileManagerService", a.fileManagerService).toBool();
@@ -30,6 +31,7 @@ void AppSettings::save() const
     QSettings s(QStringLiteral("totaler"), QStringLiteral("Totaler"));
     s.setValue("defaultSize", defaultSize);
     s.setValue("rememberGeometry", rememberGeometry);
+    s.setValue("multipleWindows", multipleWindows);
     s.setValue("opacity", opacity);
     s.setValue("showHidden", showHidden);
     s.setValue("fileManagerService", fileManagerService);
@@ -67,6 +69,11 @@ SettingsDialog::SettingsDialog(const AppSettings &cur, QWidget *window)
     m_remember->setChecked(cur.rememberGeometry);
     m_remember->setToolTip(tr("Wyłączone: program zawsze startuje z domyślnym rozmiarem."));
 
+    m_multi = new QCheckBox(tr("Pozwalaj na wiele okien"), winBox);
+    m_multi->setChecked(cur.multipleWindows);
+    m_multi->setToolTip(tr("Zaznaczone: każde uruchomienie (ikona, menu, otwarcie folderu) otwiera nowe okno.\n"
+                           "Odznaczone: jedno okno - kolejne uruchomienia przełączają do niego."));
+
     m_opacity = new QSlider(Qt::Horizontal, winBox);
     m_opacity->setRange(30, 100);
     m_opacity->setValue(cur.opacity);
@@ -84,6 +91,7 @@ SettingsDialog::SettingsDialog(const AppSettings &cur, QWidget *window)
     auto *winForm = new QFormLayout(winBox);
     winForm->addRow(tr("Domyślny rozmiar:"), sizeRow);
     winForm->addRow(QString(), m_remember);
+    winForm->addRow(QString(), m_multi);
     winForm->addRow(tr("Nieprzezroczystość:"), opRow);
     if (QGuiApplication::platformName() == QLatin1String("wayland")) {
         auto *note = new QLabel(tr("<small>Na Wayland przezroczystość zadziała po ponownym uruchomieniu "
@@ -129,6 +137,7 @@ AppSettings SettingsDialog::result() const
     AppSettings a;
     a.defaultSize = QSize(m_width->value(), m_height->value());
     a.rememberGeometry = m_remember->isChecked();
+    a.multipleWindows = m_multi->isChecked();
     a.opacity = m_opacity->value();
     a.showHidden = m_hidden->isChecked();
     a.fileManagerService = m_fmService->isChecked();

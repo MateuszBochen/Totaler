@@ -89,10 +89,14 @@ int main(int argc, char *argv[])
         }
     }
 
+    const bool multipleWindows = AppSettings::load().multipleWindows;
+    bool otherRunning = false;
     {
         QLocalSocket probe;
         probe.connectToServer(key);
-        if (probe.waitForConnected(300)) {
+        otherRunning = probe.waitForConnected(300);
+        if (otherRunning && !multipleWindows) {
+            // Tryb jednego okna: przekaz sciezke do dzialajacego okna i zakoncz
             if (!openPath.isEmpty())
                 probe.write("open " + openPath.toUtf8() + "\n");
             probe.write("raise\n");
@@ -102,10 +106,14 @@ int main(int argc, char *argv[])
         }
     }
 
-    QLocalServer::removeServer(key); // sprzatanie po ewentualnym crashu
+    // Serwer pojedynczej instancji prowadzi tylko pierwsze okno (przy wielu oknach
+    // kolejne go nie ruszaja - nie wolno usunac gniazda dzialajacego okna).
     QLocalServer server;
-    server.setSocketOptions(QLocalServer::UserAccessOption);
-    server.listen(key);
+    if (!otherRunning) {
+        QLocalServer::removeServer(key); // sprzatanie po ewentualnym crashu
+        server.setSocketOptions(QLocalServer::UserAccessOption);
+        server.listen(key);
+    }
 
     MainWindow w;
     w.show();

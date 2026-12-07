@@ -12,6 +12,7 @@ struct AppSettings
 {
     QSize defaultSize = QSize(1200, 750);
     bool rememberGeometry = true;
+    bool multipleWindows = true; // kazde uruchomienie = nowe okno
     int opacity = 100; // procent
     bool showHidden = false;
     bool fileManagerService = true; // "Pokaz w folderze" z przegladarek itd. otwiera Totaler
@@ -35,6 +36,7 @@ private:
     QSpinBox *m_width;
     QSpinBox *m_height;
     QCheckBox *m_remember;
+    QCheckBox *m_multi;
     QSlider *m_opacity;
     QLabel *m_opacityLabel;
     QCheckBox *m_hidden;
