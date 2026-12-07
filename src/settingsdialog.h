@@ -1,0 +1,40 @@
+#pragma once
+
+#include <QDialog>
+#include <QSize>
+
+class QSpinBox;
+class QSlider;
+class QLabel;
+class QCheckBox;
+
+struct AppSettings
+{
+    QSize defaultSize = QSize(1200, 750);
+    bool rememberGeometry = true;
+    int opacity = 100; // procent
+    bool showHidden = false;
+
+    static AppSettings load();
+    void save() const;
+};
+
+class SettingsDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    SettingsDialog(const AppSettings &current, QWidget *window);
+    AppSettings result() const;
+
+private:
+    void updateOpacityLabel();
+
+    QWidget *m_window;
+    int m_originalOpacity;
+    QSpinBox *m_width;
+    QSpinBox *m_height;
+    QCheckBox *m_remember;
+    QSlider *m_opacity;
+    QLabel *m_opacityLabel;
+    QCheckBox *m_hidden;
+};

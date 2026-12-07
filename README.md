@@ -1,0 +1,185 @@
+# Totaler
+
+A dual-pane file manager for Linux in the spirit of Total Commander, written in Qt5/C++.
+One window, a single application instance, everything reachable from the keyboard.
+
+> The user interface is currently in Polish.
+
+## Features
+
+- **Two panels.** `..` is always at the top of the list, followed by folders, then files. Sorting is "natural", so `file2` comes before `file10`.
+- **TC-style selection** with Insert, Space and Shift+arrows. Selected files are shown in bold red.
+- **Space on a folder** calculates its size in the background, with a loading indicator in the Size column.
+- **Drives:**
+  - USB sticks and disks appear right away in the bar above each panel;
+  - mounting and ejecting work without root (udisks);
+  - **Ctrl+F** opens the drive list.
+- **SSH / SCP (sshfs).** If your default key works, Totaler connects straight away. Otherwise it asks for a user name and password. Connections can be saved. Hosts from `~/.ssh/config` appear in the drive list.
+- **Docker containers.** Running containers appear in the drive list. You can browse them, copy files into and out of them, and open a terminal inside them.
+- **Embedded terminal (F9)** below the file list, opened in the active panel's folder.
+- **Drag & drop:**
+  - between panels;
+  - to and from other applications;
+  - clipboard compatible with Dolphin and Nautilus.
+- **Context menu** with "Open with", properties and copy path.
+- **Settings** (gear icon in the bottom-right corner): default window size, opacity, hidden files.
+- **Resizable columns.** Widths are remembered separately for each panel.
+
+## Installation
+
+Download `totaler_*.deb` from [Releases](../../releases) and install it:
+
+```bash
+sudo apt install ./totaler_*.deb
+```
+
+`apt` pulls in the dependencies. The package works on Ubuntu 24.04+ and Debian 13+.
+
+Recommended extras (installed automatically when available):
+- `udisks2`: mounting drives;
+- `sshfs`: SSH connections;
+- `libqt5svg5`: SVG icon.
+
+Docker support needs `docker` in your `PATH` and access to it without `sudo` (the `docker` group).
+
+## Totaler as the default file manager
+
+Once set, Totaler opens folders instead of Dolphin or Nautilus: a folder clicked on the desktop, "Open folder" after a download, a drive in a notification. If Totaler is already running, the folder opens in the active panel of the existing window, without starting a second instance.
+
+**KDE Plasma:** *System Settings → Applications → Default Applications → File manager* → choose **Totaler**.
+
+**GNOME, Xfce, others (or from a terminal):**
+
+```bash
+xdg-mime default totaler.desktop inode/directory
+```
+
+To check (it should print `totaler.desktop`):
+
+```bash
+xdg-mime query default inode/directory
+```
+
+To switch back:
+
+```bash
+xdg-mime default org.kde.dolphin.desktop inode/directory     # KDE
+xdg-mime default org.gnome.Nautilus.desktop inode/directory  # GNOME
+```
+
+Totaler also accepts a path on the command line: `totaler ~/Downloads` or `totaler file:///etc/hosts`. For a file, it opens the containing folder with the cursor on that file.
+
+> Note: some applications (for example "Show in folder" in Firefox and Chrome) don't look up the default application. They call the D-Bus service `org.freedesktop.FileManager1` instead, which Totaler doesn't provide yet. In those places the system file manager still opens.
+
+## Keyboard shortcuts
+
+### Files
+
+| Key | Action |
+|---|---|
+| Enter | open file / enter folder |
+| Backspace | parent folder |
+| Tab | switch panel |
+| F2, Shift+F6 | rename |
+| F3 / F4 | open / edit |
+| Shift+F4 | new file |
+| F5 | copy to the other panel |
+| F6 | move to the other panel |
+| F7 | new folder |
+| F8, Delete | move to trash |
+| Shift+F8, Shift+Delete | delete permanently |
+| Alt+Enter | properties |
+| Ctrl+C / Ctrl+X / Ctrl+V | clipboard (compatible with Dolphin and Nautilus) |
+| Ctrl+Shift+C | copy path |
+| F10, Alt+F4 | quit |
+
+### Selection
+
+| Key | Action |
+|---|---|
+| Insert | select / deselect and move down |
+| Space | select / deselect (on a folder it also calculates the size) |
+| Shift+↑/↓, PgUp/PgDn, Home/End | select a range (moving back deselects) |
+| Esc | deselect all |
+
+### View and navigation
+
+| Key | Action |
+|---|---|
+| Ctrl+F | drive list of the active panel |
+| Alt+F1 / Alt+F2 | drive list of the left / right panel |
+| Ctrl+R | refresh |
+| Ctrl+H | show / hide hidden files |
+| Ctrl+U | swap panels |
+| Alt+= | same folder in the other panel |
+| Ctrl+, | settings |
+
+### Terminal
+
+| Key | Action |
+|---|---|
+| F9 | terminal below the active panel (if it's already open: `cd` to the panel's folder) |
+| Shift+F9 | terminal in a separate window (also Shift+click on the F9 button) |
+| Ctrl+Tab | switch between list and terminal |
+| Ctrl+F9 | hide / show the terminal |
+
+While the terminal has focus, every key goes to it (Ctrl+C, F-keys in `mc`/`htop`, and so on). The only exceptions are Ctrl+Tab and Ctrl+F9.
+
+## Building from source
+
+Dependencies (Ubuntu / Debian):
+
+```bash
+sudo apt install build-essential cmake qtbase5-dev qtdeclarative5-dev qml-module-termwidget
+```
+
+Build and run:
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/totaler
+```
+
+`.deb` package:
+
+```bash
+./build-deb.sh            # output: build/totaler_<version>_amd64.deb
+```
+
+## Automated builds (GitHub Actions)
+
+The `.github/workflows/build-deb.yml` workflow builds the `.deb` package on Ubuntu 24.04:
+
+- **Pushes to `master` and pull requests:** a test package versioned `0.1.0+ciN`. Download it from the *Actions* tab: pick a run, then *Artifacts*.
+- **`v*` tags:** a GitHub *Release* with the `.deb` attached. The package version comes from the tag:
+
+  ```bash
+  git tag v0.2.0
+  git push origin v0.2.0
+  ```
+
+The default version for local builds is set in `CMakeLists.txt` (`TOTALER_VERSION`).
+
+## Project layout
+
+```
+src/
+  main.cpp            startup, single instance, opaque popups
+  mainwindow.*        main window, shortcuts, copy/move, context menu
+  filepanel.*         panel: drive bar, path, list, terminal, status
+  panelview.*         file list (TC-style selection, drag & drop)
+  dirmodel.*          folder model (local and inside containers)
+  drivemanager.*      drive detection and mounting, container list
+  drivebar.*          drive buttons and the "Drives" menu
+  sshconnect.*        SSH/SCP connections (sshfs)
+  docker.*            docker://container/... paths
+  terminalwidget.*    embedded terminal (QMLTermWidget)
+  terminal.qml
+  fileops.*           copy, move, delete, sizes
+  appfinder.*         "Open with" (.desktop files)
+  settingsdialog.*    settings
+packaging/            .desktop file and icons
+```
+
+Settings are stored in `~/.config/totaler/Totaler.conf`.

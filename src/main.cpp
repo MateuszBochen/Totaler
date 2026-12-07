@@ -1,0 +1,142 @@
+#include "mainwindow.h"
+#include "settingsdialog.h"
+
+#include <QApplication>
+#include <QUrl>
+#include <QFileInfo>
+#include <QDir>
+#include <QEvent>
+#include <QWidget>
+#include <QIcon>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+
+// Okienka dialogowe i menu zawsze nieprzezroczyste - nawet gdy styl
+// (np. Kvantum z "translucent_windows") robi przezroczyste wszystkie okna.
+// Glowne okno zostaje bez zmian (motyw + wlasne ustawienie przezroczystosci).
+class OpaquePopups : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (event->type() != QEvent::Polish && event->type() != QEvent::Show)
+            return false;
+        auto *w = qobject_cast<QWidget *>(obj);
+        if (!w || !w->isWindow())
+            return false;
+        const Qt::WindowType t = w->windowType();
+        if (t != Qt::Dialog && t != Qt::Sheet && t != Qt::Popup)
+            return false;
+
+        if (event->type() == QEvent::Polish && !w->testAttribute(Qt::WA_WState_Created)) {
+            // Utworz okno bez kanalu alfa, zanim styl zdazy je oznaczyc jako przezroczyste.
+            w->setAttribute(Qt::WA_TranslucentBackground, false);
+            w->winId();
+        } else if (event->type() == QEvent::Show) {
+            // Styl mogl ponownie ustawic flage - zdejmij ja. Kvantum ustawia tez
+            // WA_NoSystemBackground (tlo malowal sam, polprzezroczyste), wiec bez
+            // autoFillBackground okno nie mialoby tla w ogole.
+            w->setAttribute(Qt::WA_TranslucentBackground, false);
+            w->setAttribute(Qt::WA_NoSystemBackground, false);
+            w->setAutoFillBackground(true);
+            w->setWindowOpacity(1.0);
+        }
+        return false;
+    }
+};
+
+// Jedna instancja: jesli aplikacja juz dziala, nowy proces tylko
+// wysyla jej sygnal "pokaz sie" i od razu konczy dzialanie.
+int main(int argc, char *argv[])
+{
+    // Qt5 na natywnym Waylandzie nie obsluguje przezroczystosci okna -
+    // gdy jest wlaczona, uruchamiamy sie przez XWayland.
+    if (qEnvironmentVariable("XDG_SESSION_TYPE") == QLatin1String("wayland")
+        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")
+        && AppSettings::load().opacity < 100)
+        qputenv("QT_QPA_PLATFORM", "xcb");
+
+    QApplication app(argc, argv);
+    app.installEventFilter(new OpaquePopups(&app));
+    QApplication::setApplicationName("Totaler");
+    QApplication::setOrganizationName("totaler");
+    QApplication::setApplicationVersion("0.1.0");
+    QApplication::setDesktopFileName(QStringLiteral("totaler")); // Wayland: powiazanie okna z .desktop (ikona na pasku)
+
+    QIcon appIcon;
+    appIcon.addFile(QStringLiteral(":/icons/totaler.svg"));
+    for (int s : {16, 32, 48, 256})
+        appIcon.addFile(QStringLiteral(":/icons/totaler-%1.png").arg(s), QSize(s, s));
+    QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("totaler"), appIcon));
+
+    const QString key = QStringLiteral("totaler-") + QString::fromLocal8Bit(qgetenv("USER"));
+
+    // "totaler /sciezka" albo "totaler file:///sciezka" (gdy Totaler jest domyslnym
+    // menedzerem plikow) - otworz ta lokalizacje w aktywnym panelu.
+    QString openPath;
+    for (const QString &arg : app.arguments().mid(1)) {
+        if (arg.startsWith(QLatin1Char('-')))
+            continue;
+        const QUrl url = QUrl::fromUserInput(arg, QDir::currentPath(), QUrl::AssumeLocalFile);
+        if (url.isLocalFile()) {
+            openPath = QFileInfo(url.toLocalFile()).absoluteFilePath();
+            break;
+        }
+    }
+
+    {
+        QLocalSocket probe;
+        probe.connectToServer(key);
+        if (probe.waitForConnected(300)) {
+            if (!openPath.isEmpty())
+                probe.write("open " + openPath.toUtf8() + "\n");
+            probe.write("raise\n");
+            probe.waitForBytesWritten(300);
+            probe.disconnectFromServer();
+            return 0;
+        }
+    }
+
+    QLocalServer::removeServer(key); // sprzatanie po ewentualnym crashu
+    QLocalServer server;
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    server.listen(key);
+
+    MainWindow w;
+    w.show();
+    if (!openPath.isEmpty())
+        w.openLocation(openPath);
+
+    QObject::connect(&server, &QLocalServer::newConnection, [&]() {
+        while (QLocalSocket *c = server.nextPendingConnection()) {
+            // Druga instancja przesyla polecenia liniami: "open <sciezka>", "raise".
+            auto handle = [c, &w]() {
+                while (c->canReadLine()) {
+                    const QString line = QString::fromUtf8(c->readLine()).trimmed();
+                    if (line.startsWith(QLatin1String("open ")))
+                        w.openLocation(line.mid(5));
+                    else if (line == QLatin1String("raise"))
+                        w.bringToFront();
+                }
+            };
+            QObject::connect(c, &QLocalSocket::readyRead, c, handle);
+            QObject::connect(c, &QLocalSocket::disconnected, c, [c, handle]() {
+                handle();
+                c->deleteLater();
+            });
+            handle();
+        }
+    });
+
+    const int rc = app.exec();
+    if (g_restartRequested) {
+        server.close(); // zwolnij blokade jednej instancji przed startem nowej
+        qunsetenv("QT_QPA_PLATFORM");
+        QProcess::startDetached(QApplication::applicationFilePath(), {});
+    }
+    return rc;
+}

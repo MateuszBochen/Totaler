@@ -1,0 +1,60 @@
+name: Build .deb
+
+on:
+  push:
+    branches: [master, main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zależności do budowania
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake file dpkg-dev \
+            qtbase5-dev qtdeclarative5-dev
+
+      - name: Wersja
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            # build testowy: wersja z CMakeLists + numer biegu CI
+            base=$(sed -n 's/^ *set(TOTALER_VERSION \([0-9.]*\)).*/\1/p' CMakeLists.txt)
+            echo "version=${base}+ci${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Budowanie i pakowanie
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTOTALER_VERSION=${{ steps.ver.outputs.version }}
+          cmake --build build -j"$(nproc)"
+          (cd build && cpack -G DEB)
+          dpkg-deb -I build/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: totaler-deb
+          path: build/*.deb
+
+  release:
+    # Tag v* (np. git tag v0.2.0 && git push origin v0.2.0) -> wydanie na GitHubie z plikiem .deb
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: totaler-deb
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: '*.deb'
+          generate_release_notes: true

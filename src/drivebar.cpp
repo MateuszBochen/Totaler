@@ -1,0 +1,206 @@
+#include "drivebar.h"
+#include "docker.h"
+
+#include <QDir>
+#include <QHBoxLayout>
+#include <QMenu>
+#include <QToolButton>
+
+static QString elide(const QString &s, int max = 14)
+{
+    return s.size() <= max ? s : s.left(max - 1) + QChar(0x2026);
+}
+
+DriveBar::DriveBar(QWidget *parent)
+    : QWidget(parent)
+{
+    m_layout = new QHBoxLayout(this);
+    m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setSpacing(1);
+
+    m_more = new QToolButton(this);
+    m_more->setText(tr("Dyski"));
+    m_more->setIcon(QIcon::fromTheme(QStringLiteral("drive-multidisk"), QIcon::fromTheme(QStringLiteral("drive-harddisk"))));
+    m_more->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_more->setPopupMode(QToolButton::InstantPopup);
+    m_more->setAutoRaise(true);
+    m_more->setFocusPolicy(Qt::NoFocus);
+    m_more->setToolTip(tr("Dyski i połączenia (Ctrl+F, Alt+F1 / Alt+F2)"));
+    auto *menu = new QMenu(m_more);
+    connect(menu, &QMenu::aboutToShow, this, [this, menu]() { fillMenu(menu); });
+    m_more->setMenu(menu);
+
+    auto *add = new QToolButton(this);
+    add->setIcon(QIcon::fromTheme(QStringLiteral("list-add")));
+    add->setAutoRaise(true);
+    add->setFocusPolicy(Qt::NoFocus);
+    add->setToolTip(tr("Dodaj medium (SCP/SSH)"));
+    connect(add, &QToolButton::clicked, this, &DriveBar::addMediumRequested);
+
+    m_layout->addStretch(1);
+    m_layout->addWidget(add);
+    m_layout->addWidget(m_more);
+
+    connect(DriveManager::instance(), &DriveManager::changed, this, &DriveBar::rebuild);
+    rebuild();
+}
+
+void DriveBar::rebuild()
+{
+    qDeleteAll(m_buttons);
+    m_buttons.clear();
+    m_shown.clear();
+
+    int pos = 0;
+    for (const Drive &d : DriveManager::instance()->drives()) {
+        if (!d.showInBar())
+            continue;
+        auto *b = new QToolButton(this);
+        b->setText(elide(d.displayName()));
+        b->setIcon(d.icon());
+        b->setIconSize(QSize(16, 16));
+        b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        b->setAutoRaise(true);
+        b->setCheckable(true);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setToolTip(d.description());
+        b->setContextMenuPolicy(Qt::CustomContextMenu);
+        if (!d.mounted) {
+            QFont f = b->font();
+            f.setItalic(true);
+            b->setFont(f);
+        }
+        connect(b, &QToolButton::clicked, this, [this, d]() {
+            updateChecked(); // nie zmieniaj podswietlenia dopoki panel faktycznie nie przejdzie
+            emit driveActivated(d);
+        });
+        connect(b, &QWidget::customContextMenuRequested, this, [this, b, d](const QPoint &p) {
+            showButtonMenu(d, b->mapToGlobal(p));
+        });
+        m_layout->insertWidget(pos++, b);
+        m_buttons << b;
+        m_shown << d;
+    }
+    updateChecked();
+}
+
+void DriveBar::setCurrentPath(const QString &path)
+{
+    m_path = path;
+    updateChecked();
+}
+
+void DriveBar::updateChecked()
+{
+    // Najdluzszy pasujacy punkt montowania wygrywa (np. ~ zamiast /).
+    int best = -1, bestLen = -1;
+    for (int i = 0; i < m_shown.size(); ++i) {
+        const Drive &d = m_shown[i];
+        if (!d.mounted)
+            continue;
+        const QString mp = QDir::cleanPath(d.mountPoint);
+        const bool inside = m_path == mp || m_path.startsWith(mp.endsWith('/') ? mp : mp + '/');
+        if (inside && mp.size() > bestLen) {
+            best = i;
+            bestLen = mp.size();
+        }
+    }
+    for (int i = 0; i < m_buttons.size(); ++i)
+        m_buttons[i]->setChecked(i == best);
+}
+
+void DriveBar::fillMenu(QMenu *menu)
+{
+    menu->clear();
+    bool separatorDone = false;
+    for (const Drive &d : DriveManager::instance()->drives()) {
+        if (d.mountPoint.contains(QLatin1String("/totaler-ssh/")))
+            continue; // nasze polaczenia SSH sa nizej, w sekcji "Polaczenia"
+        if (!d.mounted && !separatorDone) {
+            menu->addSection(tr("Niezamontowane"));
+            separatorDone = true;
+        }
+        QString text = d.displayName();
+        if (d.kind != Drive::Root && d.kind != Drive::Home && !d.device.isEmpty())
+            text += QStringLiteral("   (%1)").arg(d.device);
+        QAction *a = menu->addAction(d.icon(), text);
+        a->setToolTip(d.description());
+        connect(a, &QAction::triggered, this, [this, d]() { emit driveActivated(d); });
+    }
+    // --- Uruchomione kontenery Docker ---
+    const QList<Docker::Container> containers = DriveManager::instance()->containers();
+    if (!containers.isEmpty()) {
+        menu->addSection(tr("Docker"));
+        const QIcon dockerIcon = QIcon::fromTheme(QStringLiteral("docker"),
+                                 QIcon::fromTheme(QStringLiteral("application-x-executable"),
+                                 QIcon::fromTheme(QStringLiteral("package-x-generic"))));
+        for (const Docker::Container &c : containers) {
+            QAction *a = menu->addAction(dockerIcon, QStringLiteral("%1   (%2)").arg(c.name, c.image));
+            a->setToolTip(tr("%1\n%2\nID: %3").arg(c.image, c.status, c.id));
+            const QString path = Vfs::dockerPath(c.name, QStringLiteral("/"));
+            connect(a, &QAction::triggered, this, [this, path]() { emit pathRequested(path); });
+        }
+    }
+
+    // --- Zapisane polaczenia SCP/SSH + hosty z ~/.ssh/config ---
+    const QList<SshSite> sites = SshSite::loadSaved();
+    const QStringList cfgHosts = SshSite::sshConfigHosts();
+    menu->addSection(tr("Połączenia"));
+    for (const SshSite &s : sites) {
+        const bool on = SshMount::isConnected(s);
+        QString text = s.title();
+        if (!s.name.isEmpty())
+            text += QStringLiteral("   (%1)").arg(s.address());
+        QAction *a = menu->addAction(QIcon::fromTheme(on ? QStringLiteral("network-connect") : QStringLiteral("folder-remote")),
+                                     on ? text + tr("   \u2713") : text);
+        a->setToolTip(on ? tr("Połączony - kliknij, aby otworzyć") : tr("Kliknij, aby połączyć"));
+        connect(a, &QAction::triggered, this, [this, s]() { emit connectRequested(s); });
+    }
+    for (const QString &h : cfgHosts) {
+        bool already = false;
+        for (const SshSite &s : sites)
+            already = already || (s.host == h && s.user.isEmpty() && s.port == 22);
+        if (already)
+            continue;
+        SshSite s;
+        s.host = h;
+        QAction *a = menu->addAction(QIcon::fromTheme(QStringLiteral("network-server")),
+                                     tr("%1   (ssh config)").arg(h));
+        connect(a, &QAction::triggered, this, [this, s]() { emit connectRequested(s); });
+    }
+    QAction *add = menu->addAction(QIcon::fromTheme(QStringLiteral("list-add")), tr("Dodaj medium..."));
+    QFont bold = add->font();
+    bold.setBold(true);
+    add->setFont(bold);
+    connect(add, &QAction::triggered, this, &DriveBar::addMediumRequested);
+    if (!sites.isEmpty())
+        menu->addAction(QIcon::fromTheme(QStringLiteral("configure")), tr("Zarządzaj połączeniami..."),
+                        this, &DriveBar::manageConnectionsRequested);
+    menu->addSeparator();
+    QAction *r = menu->addAction(QIcon::fromTheme(QStringLiteral("view-refresh")), tr("Odśwież listę"));
+    connect(r, &QAction::triggered, DriveManager::instance(), &DriveManager::refresh);
+}
+
+void DriveBar::showButtonMenu(const Drive &d, const QPoint &globalPos)
+{
+    QMenu menu;
+    menu.addAction(QIcon::fromTheme(QStringLiteral("document-open")),
+                   d.mounted ? tr("Otwórz") : tr("Zamontuj i otwórz"),
+                   this, [this, d]() { emit driveActivated(d); });
+    if (d.canUnmount()) {
+        menu.addSeparator();
+        menu.addAction(QIcon::fromTheme(QStringLiteral("media-eject")),
+                       d.kind == Drive::Network ? tr("Rozłącz") : tr("Odmontuj"),
+                       this, [this, d]() { emit unmountRequested(d, false); });
+    }
+    if (d.kind == Drive::Removable && !d.device.isEmpty()) {
+        menu.addAction(QIcon::fromTheme(QStringLiteral("media-eject")), tr("Bezpiecznie wysuń"),
+                       this, [this, d]() { emit unmountRequested(d, true); });
+    }
+    menu.exec(globalPos);
+}
+
+void DriveBar::showDriveMenu()
+{
+    m_more->showMenu();
+}

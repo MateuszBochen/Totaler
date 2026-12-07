@@ -1,0 +1,12 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="totaler.svg">packaging/icons/totaler.svg</file>
+        <file alias="totaler-16.png">packaging/icons/totaler-16.png</file>
+        <file alias="totaler-32.png">packaging/icons/totaler-32.png</file>
+        <file alias="totaler-48.png">packaging/icons/totaler-48.png</file>
+        <file alias="totaler-256.png">packaging/icons/totaler-256.png</file>
+    </qresource>
+    <qresource prefix="/">
+        <file alias="terminal.qml">src/terminal.qml</file>
+    </qresource>
+</RCC>

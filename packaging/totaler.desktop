@@ -1,0 +1,12 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Name=Totaler
+GenericName=File Manager
+GenericName[pl]=Menedżer plików
+Comment=Dwupanelowy menedżer plików
+Exec=totaler %U
+Icon=totaler
+Terminal=false
+Categories=Qt;System;FileTools;FileManager;
+MimeType=inode/directory;
