@@ -1,5 +1,6 @@
 #include "filemanager1.h"
 #include "mainwindow.h"
+#include "settingsdialog.h"
 
 #include <QApplication>
 #include <QDBusConnection>
@@ -8,6 +9,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -51,6 +54,25 @@ void reloadBusConfig()
                  QDBus::NoBlock);
 }
 
+// Tryb wielu okien: lokalizacja otwiera sie w nowym oknie (nowy proces Totalera).
+bool openInNewWindow(const QString &path, const QString &startupId)
+{
+    if (!AppSettings::load().multipleWindows)
+        return false;
+    QProcess proc;
+    proc.setProgram(QApplication::applicationFilePath());
+    proc.setArguments({path});
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (env.contains(QStringLiteral("TOTALER_FORCED_XCB"))) { // xcb ustawil sam Totaler - nowe okno wybierze od nowa
+        env.remove(QStringLiteral("QT_QPA_PLATFORM"));
+        env.remove(QStringLiteral("TOTALER_FORCED_XCB"));
+    }
+    if (!startupId.isEmpty())
+        env.insert(QStringLiteral("XDG_ACTIVATION_TOKEN"), startupId);
+    proc.setProcessEnvironment(env);
+    return proc.startDetached();
+}
+
 QString serviceFilePath()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -68,6 +90,8 @@ FileManager1Adaptor::FileManager1Adaptor(MainWindow *window)
 void FileManager1Adaptor::ShowFolders(const QStringList &uris, const QString &startupId)
 {
     const QString p = firstLocal(uris);
+    if (!p.isEmpty() && openInNewWindow(p, startupId))
+        return;
     if (!p.isEmpty())
         m_window->openLocation(p);
     activate(m_window, startupId);
@@ -77,6 +101,8 @@ void FileManager1Adaptor::ShowItems(const QStringList &uris, const QString &star
 {
     // Katalog pliku z kursorem na pliku (openLocation robi to dla plikow)
     const QString p = firstLocal(uris);
+    if (!p.isEmpty() && openInNewWindow(p, startupId))
+        return;
     if (!p.isEmpty())
         m_window->openLocation(p);
     activate(m_window, startupId);

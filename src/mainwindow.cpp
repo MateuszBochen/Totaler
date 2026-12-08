@@ -9,6 +9,10 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QTemporaryFile>
+#include <QDBusMessage>
+#include <QDBusConnectionInterface>
+#include <QDBusConnection>
 #include <QTimer>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -243,6 +247,62 @@ void MainWindow::setActivePanel(FilePanel *p)
     m_right->setActive(p == m_right);
 }
 
+namespace {
+
+// KWin (KDE) blokuje wyciaganie okna na wierzch, gdy program nie ma tokenu aktywacji
+// (np. "Pokaz w folderze" z przegladarki). Skrypt KWin aktywuje okno tego procesu.
+void activateViaKWin()
+{
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected() || !bus.interface()->isServiceRegistered(QStringLiteral("org.kde.KWin")))
+        return;
+
+    static QTemporaryFile *script = nullptr;
+    if (!script) {
+        script = new QTemporaryFile(QDir::tempPath() + QStringLiteral("/totaler-activate-XXXXXX.js"), qApp);
+        if (!script->open())
+            return;
+        const QByteArray js = QByteArrayLiteral(
+            "var list = workspace.windowList ? workspace.windowList() : workspace.clientList();\n"
+            "for (var i = 0; i < list.length; ++i) {\n"
+            "    var w = list[i];\n"
+            "    if (w.pid !== PID || !w.normalWindow) continue;\n"
+            "    if (w.minimized) w.minimized = false;\n"
+            "    if ('activeWindow' in workspace) workspace.activeWindow = w; else workspace.activeClient = w;\n"
+            "    break;\n"
+            "}\n").replace("PID", QByteArray::number(QCoreApplication::applicationPid()));
+        script->write(js);
+        script->flush();
+    }
+
+    const QString name = QStringLiteral("totaler-activate-%1").arg(QCoreApplication::applicationPid());
+    auto call = [&](const QString &path, const QString &iface, const QString &method, const QVariantList &args = {}) {
+        QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), path, iface, method);
+        m.setArguments(args);
+        return bus.call(m, QDBus::Block, 2000);
+    };
+    const QString scripting = QStringLiteral("org.kde.kwin.Scripting");
+    call(QStringLiteral("/Scripting"), scripting, QStringLiteral("unloadScript"), {name});
+    const QDBusMessage r = call(QStringLiteral("/Scripting"), scripting, QStringLiteral("loadScript"), {script->fileName(), name});
+    if (r.type() != QDBusMessage::ReplyMessage || r.arguments().isEmpty())
+        return;
+    const int id = r.arguments().first().toInt();
+    if (id < 0)
+        return;
+    // KWin 6: /Scripting/ScriptN, KWin 5: /N
+    if (call(QStringLiteral("/Scripting/Script%1").arg(id), QStringLiteral("org.kde.kwin.Script"), QStringLiteral("run")).type()
+        != QDBusMessage::ReplyMessage)
+        call(QStringLiteral("/%1").arg(id), QStringLiteral("org.kde.kwin.Script"), QStringLiteral("run"));
+    QTimer::singleShot(1000, qApp, [name]() {
+        QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Scripting"),
+                                                        QStringLiteral("org.kde.kwin.Scripting"), QStringLiteral("unloadScript"));
+        m.setArguments({name});
+        QDBusConnection::sessionBus().call(m, QDBus::NoBlock);
+    });
+}
+
+}
+
 void MainWindow::bringToFront()
 {
     if (isMinimized())
@@ -250,6 +310,8 @@ void MainWindow::bringToFront()
     show();
     raise();
     activateWindow();
+    activateViaKWin();
+    update(); // odswiez od razu, takze gdy okno jest czesciowo zasloniete
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

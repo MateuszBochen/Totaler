@@ -3,6 +3,7 @@
 #include "settingsdialog.h"
 
 #include <QApplication>
+#include <QTimer>
 #include <QUrl>
 #include <QFileInfo>
 #include <QDir>
@@ -59,7 +60,10 @@ int main(int argc, char *argv[])
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == QLatin1String("wayland")
         && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")
         && AppSettings::load().opacity < 100)
+    {
         qputenv("QT_QPA_PLATFORM", "xcb");
+        qputenv("TOTALER_FORCED_XCB", "1"); // nowe okna (procesy) wybieraja platforme od nowa
+    }
 
     QApplication app(argc, argv);
     app.installEventFilter(new OpaquePopups(&app));
@@ -117,8 +121,11 @@ int main(int argc, char *argv[])
 
     MainWindow w;
     w.show();
-    if (!openPath.isEmpty())
+    if (!openPath.isEmpty()) {
         w.openLocation(openPath);
+        // Uruchomiony, zeby cos pokazac (np. "Pokaz w folderze") - okno na wierzch
+        QTimer::singleShot(300, &w, &MainWindow::bringToFront);
+    }
 
     // "Pokaz w folderze" (przegladarki itd.) przez org.freedesktop.FileManager1
     FileManager1::setActivation(AppSettings::load().fileManagerService);

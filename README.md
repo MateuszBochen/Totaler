@@ -74,6 +74,7 @@ Totaler also accepts a path on the command line: `totaler ~/Downloads` or `total
 
 Some applications, such as "Show in folder" in Chrome and Firefox, don't use the default application. They call the D-Bus service `org.freedesktop.FileManager1` instead. Totaler provides this service, and it works automatically:
 
+- With *Allow multiple windows* on (the default), each "Show in folder" opens a new Totaler window with the cursor on the file. With it off, the existing window switches to that folder.
 - On its first start, Totaler creates `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service`. From then on, D-Bus starts Totaler whenever it isn't running. If Totaler is already running, the folder opens in the existing window with the cursor on the file.
 - **Exception:** an open Dolphin window holds the service, and Dolphin answers until you close it. Totaler then takes over.
 - You can turn this off in *Settings → "Show in folder" from other applications opens Totaler*. Turning it off removes the file, and Dolphin answers again.
