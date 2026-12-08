@@ -365,7 +365,7 @@ void FilePanel::updateStatus()
     QString text = tr("Zaznaczono %1 z %2 (%3)   |   %4")
                        .arg(count)
                        .arg(m_model->fileCount())
-                       .arg(loc.formattedDataSize(size))
+                       .arg(size < 1024 ? QStringLiteral("%1 B").arg(size) : loc.formattedDataSize(size))
                        .arg(where);
     if (m_sizeJobs > 0)
         text += tr("   |   liczę rozmiar...");

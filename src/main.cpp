@@ -3,6 +3,11 @@
 #include "settingsdialog.h"
 
 #include <QApplication>
+#include <QPushButton>
+#include <QDialogButtonBox>
+#include <QLocale>
+#include <QLibraryInfo>
+#include <QTranslator>
 #include <QTimer>
 #include <QUrl>
 #include <QFileInfo>
@@ -22,11 +27,40 @@ class OpaquePopups : public QObject
 public:
     using QObject::QObject;
 
+private:
+    // Motyw KDE dla Qt5 w Plasmie 6 nie tlumaczy standardowych przyciskow ("Yes"/"No"
+    // zamiast "Tak"/"Nie"). Podmieniamy angielskie napisy na tlumaczenia z qtbase_pl.
+    static void translateButtons(QDialogButtonBox *box)
+    {
+        static const QList<QPair<QDialogButtonBox::StandardButton, const char *>> sources = {
+            {QDialogButtonBox::Ok, "OK"}, {QDialogButtonBox::Save, "Save"}, {QDialogButtonBox::SaveAll, "Save All"},
+            {QDialogButtonBox::Open, "Open"}, {QDialogButtonBox::Yes, "&Yes"}, {QDialogButtonBox::YesToAll, "Yes to &All"},
+            {QDialogButtonBox::No, "&No"}, {QDialogButtonBox::NoToAll, "N&o to All"}, {QDialogButtonBox::Abort, "Abort"},
+            {QDialogButtonBox::Retry, "Retry"}, {QDialogButtonBox::Ignore, "Ignore"}, {QDialogButtonBox::Close, "Close"},
+            {QDialogButtonBox::Cancel, "Cancel"}, {QDialogButtonBox::Discard, "Discard"}, {QDialogButtonBox::Help, "Help"},
+            {QDialogButtonBox::Apply, "Apply"}, {QDialogButtonBox::Reset, "Reset"},
+            {QDialogButtonBox::RestoreDefaults, "Restore Defaults"},
+        };
+        auto plain = [](QString t) { return t.remove(QLatin1Char('&')); };
+        for (const auto &src : sources) {
+            QPushButton *b = box->button(src.first);
+            if (!b)
+                continue;
+            const QString english = QString::fromLatin1(src.second);
+            const QString translated = QCoreApplication::translate("QPlatformTheme", src.second);
+            if (translated != english && plain(b->text()) == plain(english))
+                b->setText(translated);
+        }
+    }
+
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override
     {
         if (event->type() != QEvent::Polish && event->type() != QEvent::Show)
             return false;
+        if (event->type() == QEvent::Show)
+            if (auto *box = qobject_cast<QDialogButtonBox *>(obj))
+                translateButtons(box);
         auto *w = qobject_cast<QWidget *>(obj);
         if (!w || !w->isWindow())
             return false;
@@ -55,11 +89,11 @@ protected:
 // wysyla jej sygnal "pokaz sie" i od razu konczy dzialanie.
 int main(int argc, char *argv[])
 {
-    // Qt5 na natywnym Waylandzie nie obsluguje przezroczystosci okna -
-    // gdy jest wlaczona, uruchamiamy sie przez XWayland.
+    // Na Waylandzie zawsze przez XWayland: Qt5 na natywnym Waylandzie (Plasma 6)
+    // gubi odswiezanie okna (dziury, stara zawartosc do czasu najechania mysza)
+    // i nie obsluguje przezroczystosci okna. Mozna to obejsc ustawiajac QT_QPA_PLATFORM.
     if (qEnvironmentVariable("XDG_SESSION_TYPE") == QLatin1String("wayland")
-        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")
-        && AppSettings::load().opacity < 100)
+        && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
     {
         qputenv("QT_QPA_PLATFORM", "xcb");
         qputenv("TOTALER_FORCED_XCB", "1"); // nowe okna (procesy) wybieraja platforme od nowa
@@ -67,6 +101,12 @@ int main(int argc, char *argv[])
 
     QApplication app(argc, argv);
     app.installEventFilter(new OpaquePopups(&app));
+
+    // Tlumaczenia samego Qt (przyciski Tak/Nie/Anuluj w oknach pytan itd.)
+    auto *qtTr = new QTranslator(&app);
+    if (qtTr->load(QLocale(), QStringLiteral("qtbase"), QStringLiteral("_"),
+                   QLibraryInfo::location(QLibraryInfo::TranslationsPath)))
+        app.installTranslator(qtTr);
     QApplication::setApplicationName("Totaler");
     QApplication::setOrganizationName("totaler");
     QApplication::setApplicationVersion("0.1.0");

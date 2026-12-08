@@ -62,5 +62,5 @@ set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_SECTION utils)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)   # zaleznosci (libqt5...) wykrywane automatycznie
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "qml-module-termwidget | qml-module-qmltermwidget, qml-module-qtquick2")  # terminal pod lista plikow
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libqt5svg5, udisks2, sshfs")  # ikona SVG, montowanie dyskow, SSH
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libqt5svg5, udisks2, sshfs, qttranslations5-l10n")  # ikona SVG, montowanie dyskow, SSH
 include(CPack)

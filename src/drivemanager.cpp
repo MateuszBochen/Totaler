@@ -28,6 +28,9 @@ QString Drive::displayName() const
     }
     if (!label.isEmpty())
         return label;
+    // Bez etykiety punkt montowania to zwykle UUID (np. 3CD6EE2C40E2E0B3) - czytelniej: "NTFS 1,3 TB"
+    if (!fsType.isEmpty() && size > 0)
+        return QStringLiteral("%1 %2").arg(fsType.toUpper(), formatSize(size));
     if (mounted && !mountPoint.isEmpty())
         return QFileInfo(mountPoint).fileName();
     if (!fsType.isEmpty())
