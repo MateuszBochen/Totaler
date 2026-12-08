@@ -4,6 +4,7 @@
 #include "drivebar.h"
 #include "fileops.h"
 #include "panelview.h"
+#include "remote.h"
 #include "terminalwidget.h"
 
 #include <QApplication>
@@ -82,6 +83,7 @@ FilePanel::FilePanel(QWidget *parent)
     connect(m_driveBar, &DriveBar::connectRequested, this, [this](const SshSite &s) { emit connectRequested(this, s); });
     connect(m_driveBar, &DriveBar::addMediumRequested, this, [this]() { emit addMediumRequested(this); });
     connect(m_driveBar, &DriveBar::manageConnectionsRequested, this, [this]() { emit manageConnectionsRequested(this); });
+    connect(m_driveBar, &DriveBar::disconnectRequested, this, [this](const QString &key) { emit disconnectRequested(this, key); });
     connect(m_driveBar, &DriveBar::pathRequested, this, [this](const QString &path) {
         if (setPath(path))
             focusView();
@@ -97,9 +99,8 @@ FilePanel::FilePanel(QWidget *parent)
     });
     connect(m_view, &QTreeView::doubleClicked, this, [this](const QModelIndex &i) { openRow(i.row()); });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this]() {
-        QString text = QDir::fromNativeSeparators(m_pathEdit->text().trimmed());
-        if (text.startsWith('~'))
-            text.replace(0, 1, QDir::homePath());
+        // "serwer:/x", "/x" i "~/x" na maszynie panelu, docker://...
+        const QString text = Remote::fromInput(QDir::fromNativeSeparators(m_pathEdit->text().trimmed()), currentPath());
         QString target;
         if (Vfs::isDocker(text) || text.startsWith('/'))
             target = text;
@@ -110,7 +111,7 @@ FilePanel::FilePanel(QWidget *parent)
         if (setPath(target))
             focusView();
         else
-            m_pathEdit->setText(currentPath());
+            m_pathEdit->setText(Remote::displayPath(currentPath()));
     });
     connect(m_model, &DirModel::directoryChanged, this, &FilePanel::refresh);
     connect(m_model, &DirModel::filesDropped, this,
@@ -137,12 +138,17 @@ bool FilePanel::setPath(const QString &path, const QString &select)
         m_sizeJobs = 0;
     }
     QString error;
-    if (!m_model->setPath(path, &error)) {
-        if (Vfs::isDocker(path) && !error.isEmpty())
-            QMessageBox::warning(this, tr("Docker"), tr("Nie można otworzyć %1\n\n%2").arg(path, error));
+    const QString key = Remote::keyOf(path);
+    if (!key.isEmpty() && !Remote::alive(key)) {
+        emit connectionLost(this, key);
         return false;
     }
-    m_pathEdit->setText(m_model->path());
+    if (!m_model->setPath(path, &error)) {
+        if (Vfs::isDocker(path) && !error.isEmpty())
+            QMessageBox::warning(this, tr("Docker"), tr("Nie można otworzyć %1\n\n%2").arg(Remote::displayPath(path), error));
+        return false;
+    }
+    m_pathEdit->setText(Remote::displayPath(m_model->path()));
     m_driveBar->setCurrentPath(m_model->path());
     const int row = select.isEmpty() ? 0 : m_model->rowOf(select);
     setCursor(row < 0 ? 0 : row);
@@ -160,6 +166,11 @@ void FilePanel::refresh()
         selected.insert(m_model->fileName(i.row()));
 
     QString p = currentPath();
+    const QString key = Remote::keyOf(p);
+    if (!key.isEmpty() && !Remote::alive(key)) {
+        emit connectionLost(this, key); // jeden komunikat w oknie glownym, bez pytan o haslo w tle
+        return;
+    }
     if (Vfs::isDocker(p)) {
         QString error;
         if (!m_model->reload(&error)) { // kontener zatrzymany albo katalog zniknal
@@ -170,7 +181,7 @@ void FilePanel::refresh()
     } else {
         // Katalog zniknal? Idz w gore az do istniejacego.
         if (!QFileInfo(p).isDir()) {
-            while (!QFileInfo(p).isDir() && !QDir(p).isRoot())
+            while (!QFileInfo(p).isDir() && !QDir(p).isRoot() && !Remote::isMountRoot(p))
                 p = QFileInfo(p).absolutePath();
             setPath(p);
             return;
@@ -255,7 +266,9 @@ void FilePanel::goUp()
 
 void FilePanel::goHome()
 {
-    setPath(QDir::homePath());
+    // ~ maszyny, na ktorej jest panel
+    const QString key = Remote::keyOf(currentPath());
+    setPath(key.isEmpty() ? QDir::homePath() : Remote::homeOf(key));
     focusView();
 }
 
@@ -310,6 +323,8 @@ void FilePanel::calculateDirSize(int row)
     watcher->setFuture(QtConcurrent::run([path, cancel]() -> qint64 {
         if (Vfs::isDocker(path))
             return Docker::diskUsage(path);
+        if (Remote::isRemote(path))
+            return Remote::diskUsage(path); // du na maszynie - bez przegladania przez siec
         return FileOps::totalSize(path, nullptr, cancel.get());
     }));
 }
@@ -356,8 +371,16 @@ void FilePanel::updateStatus()
     QLocale loc;
     QString where;
     QString container;
+    Remote::Machine machine;
+    const bool remote = Remote::machine(Remote::keyOf(currentPath()), &machine);
     if (Vfs::parseDocker(currentPath(), &container, nullptr)) {
-        where = tr("kontener Docker: %1").arg(container);
+        const int colon = container.indexOf(':');
+        where = tr("kontener Docker: %1").arg(colon > 0 ? container.mid(colon + 1) : container);
+        if (remote)
+            where += tr(" na %1").arg(machine.title());
+    } else if (remote) {
+        const QStorageInfo st(currentPath()); // sshfs podaje miejsce na dysku maszyny zdalnej
+        where = tr("%1   |   wolne: %2").arg(machine.title(), loc.formattedDataSize(st.bytesAvailable()));
     } else {
         const QStorageInfo st(currentPath());
         where = tr("wolne: %1").arg(loc.formattedDataSize(st.bytesAvailable()));

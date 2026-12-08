@@ -1,4 +1,5 @@
 #include "drivemanager.h"
+#include "remote.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -42,7 +43,7 @@ QString Drive::description() const
 {
     QStringList parts;
     if (kind == Home)
-        return QObject::tr("Katalog domowy\n%1").arg(mountPoint);
+        return QObject::tr("Katalog domowy\n%1").arg(Remote::displayPath(mountPoint));
     if (!device.isEmpty())
         parts << device;
     if (!model.isEmpty())
@@ -53,9 +54,13 @@ QString Drive::description() const
         parts << formatSize(size);
     QString text = parts.join(QStringLiteral(", "));
     if (mounted) {
-        QStorageInfo st(mountPoint);
-        text += QObject::tr("\n%1\nwolne: %2 z %3").arg(mountPoint, formatSize(st.bytesAvailable()),
-                                                        formatSize(st.bytesTotal()));
+        if (machine.isEmpty()) {
+            QStorageInfo st(mountPoint);
+            text += QObject::tr("\n%1\nwolne: %2 z %3").arg(mountPoint, formatSize(st.bytesAvailable()),
+                                                            formatSize(st.bytesTotal()));
+        } else {
+            text += '\n' + Remote::displayPath(mountPoint);
+        }
     } else {
         text += QObject::tr("\nniezamontowany - kliknij, aby zamontować");
     }
@@ -83,7 +88,8 @@ bool Drive::showInBar() const
 
 bool Drive::canUnmount() const
 {
-    return mounted && kind != Root && kind != Home && (!device.isEmpty() || kind == Network);
+    return mounted && kind != Root && kind != Home && (!device.isEmpty() || kind == Network)
+        && mountPoint != QStringLiteral("/"); // na maszynie zdalnej bez roota - tylko montowania udisks
 }
 
 // ---------------- DriveManager ----------------
@@ -110,7 +116,7 @@ DriveManager::DriveManager(QObject *parent)
     home.kind = Drive::Home;
     home.mountPoint = QDir::homePath();
     home.mounted = true;
-    m_drives = {root, home};
+    m_state[QString()].drives = {root, home};
 
     refresh();
 }
@@ -133,14 +139,8 @@ void DriveManager::refreshDocker()
         m_dockerProc->deleteLater();
         m_dockerProc = nullptr;
 
-        QString sig;
-        for (const Docker::Container &c : list)
-            sig += c.id + c.name + '\n';
-        m_containers = list;
-        if (sig != m_dockerSignature) {
-            m_dockerSignature = sig;
-            emit changed();
-        }
+        State &st = m_state[QString()];
+        store(QString(), st.drives, &list);
     });
     connect(m_dockerProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
@@ -153,28 +153,134 @@ void DriveManager::refreshDocker()
                          QStringLiteral("{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}")});
 }
 
+QVector<Drive> DriveManager::drives(const QString &key) const
+{
+    return m_state.value(key).drives;
+}
+
+QList<Docker::Container> DriveManager::containers(const QString &key) const
+{
+    return m_state.value(key).containers;
+}
+
+void DriveManager::forget(const QString &key)
+{
+    if (key.isEmpty())
+        return;
+    auto it = m_state.find(key);
+    if (it == m_state.end())
+        return;
+    if (it->proc)
+        it->proc->disconnect(this);
+    m_state.erase(it);
+    emit changed();
+}
+
+void DriveManager::store(const QString &key, const QVector<Drive> &drives, const QList<Docker::Container> *containers)
+{
+    State &st = m_state[key];
+    st.drives = drives;
+    if (containers)
+        st.containers = *containers;
+    QString sig;
+    for (const Drive &d : st.drives)
+        sig += d.device + '|' + d.mountPoint + '|' + d.label + '|' + QString::number(d.size) + '\n';
+    for (const Docker::Container &c : st.containers)
+        sig += c.id + c.name + '\n';
+    if (sig != st.signature) {
+        st.signature = sig;
+        emit changed();
+    }
+}
+
+static const char *kLsblkCols = "NAME,PKNAME,LABEL,SIZE,FSTYPE,MOUNTPOINT,HOTPLUG,RM,TYPE,MODEL";
+static const char *kSplit = "---totaler-split---";
+
+// Dyski i kontenery maszyny zdalnej - jednym poleceniem przez jej polaczenie SSH.
+void DriveManager::refreshRemote(const QString &key)
+{
+    State &st = m_state[key];
+    if (st.proc)
+        return;
+    const QStringList base = Remote::sshArgs(key);
+    if (base.isEmpty())
+        return;
+    const QString cmd = QStringLiteral("lsblk -J -p -b -e 7 -o %1 2>/dev/null; echo %2; "
+                                       "docker ps --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}' 2>/dev/null; true")
+                            .arg(QLatin1String(kLsblkCols), QLatin1String(kSplit));
+    auto *p = new QProcess(this);
+    st.proc = p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("SSH_ASKPASS"));
+    env.insert(QStringLiteral("SSH_ASKPASS_REQUIRE"), QStringLiteral("never"));
+    p->setProcessEnvironment(env);
+    connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, p, key](int code) {
+        p->deleteLater();
+        auto it = m_state.find(key);
+        if (it == m_state.end() || it->proc != p)
+            return;
+        it->proc = nullptr;
+        if (code != 0)
+            return; // polaczenie zerwane - zostaje ostatnia znana lista
+        const QByteArray out = p->readAllStandardOutput();
+        const int split = out.indexOf(kSplit);
+        const QByteArray json = split < 0 ? out : out.left(split);
+        QList<Docker::Container> list;
+        if (split >= 0) {
+            for (const QByteArray &line : out.mid(split + int(qstrlen(kSplit))).split('\n')) {
+                const QList<QByteArray> f = line.split('\t');
+                if (f.size() >= 4)
+                    list << Docker::Container{QString::fromUtf8(f[0]), QString::fromUtf8(f[1]),
+                                              QString::fromUtf8(f[2]), QString::fromUtf8(f[3])};
+            }
+        }
+        store(key, parse(json, key), &list);
+    });
+    connect(p, &QProcess::errorOccurred, this, [this, p, key](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart)
+            return;
+        p->deleteLater();
+        auto it = m_state.find(key);
+        if (it != m_state.end() && it->proc == p)
+            it->proc = nullptr;
+    });
+    p->start(QStringLiteral("ssh"), base + QStringList{cmd});
+}
+
 void DriveManager::refresh()
 {
     refreshDocker();
+    // Maszyny zdalne: polaczone teraz; rozlaczone znikaja
+    QStringList keys;
+    for (const Remote::Machine &m : Remote::connected()) {
+        keys << m.key;
+        if (!m_state.contains(m.key)) // zanim lsblk odpowie - przynajmniej / i ~
+            store(m.key, parse(QByteArray(), m.key), nullptr);
+        refreshRemote(m.key);
+    }
+    for (const QString &k : m_state.keys())
+        if (!k.isEmpty() && !keys.contains(k))
+            forget(k);
+
     if (m_proc)
         return; // poprzednie odswiezanie jeszcze trwa
     m_proc = new QProcess(this);
     connect(m_proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this](int code) {
         if (code == 0)
-            parse(m_proc->readAllStandardOutput());
+            store(QString(), parse(m_proc->readAllStandardOutput(), QString()), nullptr);
         m_proc->deleteLater();
         m_proc = nullptr;
     });
     connect(m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart) {
-            parse(QByteArray()); // brak lsblk - pokaz tylko zamontowane wolumeny
+            store(QString(), parse(QByteArray(), QString()), nullptr); // brak lsblk - tylko zamontowane wolumeny
             m_proc->deleteLater();
             m_proc = nullptr;
         }
     });
     m_proc->start(QStringLiteral("lsblk"),
                   {QStringLiteral("-J"), QStringLiteral("-p"), QStringLiteral("-b"), QStringLiteral("-e"), QStringLiteral("7"),
-                   QStringLiteral("-o"), QStringLiteral("NAME,PKNAME,LABEL,SIZE,FSTYPE,MOUNTPOINT,HOTPLUG,RM,TYPE,MODEL")});
+                   QStringLiteral("-o"), QLatin1String(kLsblkCols)});
 }
 
 static bool jsonBool(const QJsonValue &v)
@@ -182,15 +288,18 @@ static bool jsonBool(const QJsonValue &v)
     return v.isBool() ? v.toBool() : v.toString() == QLatin1String("1");
 }
 
-void DriveManager::parse(const QByteArray &json)
+QVector<Drive> DriveManager::parse(const QByteArray &json, const QString &key) const
 {
+    const bool remote = !key.isEmpty();
     Drive root;
     root.kind = Drive::Root;
-    root.mountPoint = QStringLiteral("/");
+    root.machine = key;
+    root.mountPoint = remote ? Remote::localPath(key, QStringLiteral("/")) : QStringLiteral("/");
     root.mounted = true;
     Drive home;
     home.kind = Drive::Home;
-    home.mountPoint = QDir::homePath();
+    home.machine = key;
+    home.mountPoint = remote ? Remote::homeOf(key) : QDir::homePath();
     home.mounted = true;
 
     QVector<Drive> list;
@@ -220,7 +329,8 @@ void DriveManager::parse(const QByteArray &json)
                 d.model = model;
                 d.fsType = fs;
                 d.size = size;
-                d.mountPoint = mp;
+                d.machine = key;
+                d.mountPoint = remote && !mp.isEmpty() ? Remote::localPath(key, mp) : mp;
                 d.mounted = !mp.isEmpty();
 
                 if (mp == QLatin1String("/")) {
@@ -238,7 +348,7 @@ void DriveManager::parse(const QByteArray &json)
                            : removable ? Drive::Removable : Drive::Internal;
                     list << d;
                     if (d.mounted)
-                        seenMounts << mp;
+                        seenMounts << d.mountPoint;
                 }
             }
             walk(o.value("children").toArray(), removable, model);
@@ -250,10 +360,12 @@ void DriveManager::parse(const QByteArray &json)
     static const QStringList netFs = {QStringLiteral("nfs"), QStringLiteral("nfs4"), QStringLiteral("cifs"),
                                       QStringLiteral("smb3"), QStringLiteral("fuse.sshfs"),
                                       QStringLiteral("fuse.rclone"), QStringLiteral("davfs")};
-    for (const QStorageInfo &v : QStorageInfo::mountedVolumes()) {
+    for (const QStorageInfo &v : remote ? QList<QStorageInfo>() : QStorageInfo::mountedVolumes()) {
         if (!v.isValid() || !v.isReady())
             continue;
         const QString mp = v.rootPath();
+        if (mp.contains(QLatin1String("/totaler-ssh/")))
+            continue; // maszyny zdalne maja wlasny pasek dyskow
         const QString fs = QString::fromLatin1(v.fileSystemType());
         if (mp == QLatin1String("/") || seenMounts.contains(mp))
             continue;
@@ -290,16 +402,7 @@ void DriveManager::parse(const QByteArray &json)
     });
     list.prepend(home);
     list.prepend(root);
-
-    QString sig;
-    for (const Drive &d : list)
-        sig += d.device + '|' + d.mountPoint + '|' + d.label + '|' + QString::number(d.size) + '\n';
-
-    m_drives = list;
-    if (sig != m_signature) {
-        m_signature = sig;
-        emit changed();
-    }
+    return list;
 }
 
 static void runTool(QObject *ctx, const QString &program, const QStringList &args,
@@ -334,6 +437,24 @@ void DriveManager::mount(const Drive &drive, Callback cb)
         cb(drive.mountPoint, QString());
         return;
     }
+    if (!drive.machine.isEmpty()) {
+        // na maszynie zdalnej: udisksctl przez SSH (zadziala, jesli polkit tam na to pozwala)
+        const QString key = drive.machine;
+        runTool(this, QStringLiteral("ssh"),
+                Remote::sshArgs(key) + QStringList{QStringLiteral("udisksctl mount --no-user-interaction -b ")
+                                                   + Remote::shellQuote(drive.device)},
+                [this, cb, key](bool ok, const QString &out, const QString &err) {
+            if (!ok) {
+                cb(QString(), tr("Na maszynie zdalnej montowanie wymaga uprawnień administratora.\n\n%1")
+                                  .arg(err.isEmpty() ? out : err));
+                return;
+            }
+            const QRegularExpressionMatch m = QRegularExpression(QStringLiteral(" at (.+?)\\.?$")).match(out);
+            refresh();
+            cb(m.hasMatch() ? Remote::localPath(key, m.captured(1)) : QString(), QString());
+        });
+        return;
+    }
     runUdisks(this, {QStringLiteral("mount"), QStringLiteral("-b"), drive.device},
               [this, cb](bool ok, const QString &out, const QString &err) {
         if (!ok) {
@@ -363,6 +484,21 @@ void DriveManager::unmount(const Drive &drive, bool powerOff, Callback cb)
         });
     };
 
+    if (!drive.machine.isEmpty()) {
+        if (!drive.mounted || drive.device.isEmpty()) {
+            cb(QString(), QString());
+            return;
+        }
+        runTool(this, QStringLiteral("ssh"),
+                Remote::sshArgs(drive.machine)
+                    + QStringList{QStringLiteral("udisksctl unmount --no-user-interaction -b ")
+                                  + Remote::shellQuote(drive.device)},
+                [this, cb](bool ok, const QString &out, const QString &err) {
+            refresh();
+            cb(QString(), ok ? QString() : (err.isEmpty() ? out : err));
+        });
+        return;
+    }
     if (!drive.mounted) {
         doPowerOff();
         return;

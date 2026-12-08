@@ -3,6 +3,7 @@
 #include "docker.h"
 
 #include <QIcon>
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -22,7 +23,8 @@ struct Drive
     QString label;
     QString model;
     QString fsType;
-    QString mountPoint;
+    QString mountPoint;   // lokalnie widoczna sciezka (dla maszyny zdalnej - pod jej montowaniem)
+    QString machine;      // klucz maszyny zdalnej, "" = ten komputer
     qint64 size = 0;
     bool mounted = false;
 
@@ -41,9 +43,11 @@ class DriveManager : public QObject
 public:
     static DriveManager *instance();
 
-    QVector<Drive> drives() const { return m_drives; }
-    QList<Docker::Container> containers() const { return m_containers; }
+    // key: maszyna zdalna (Remote), "" = ten komputer
+    QVector<Drive> drives(const QString &key = QString()) const;
+    QList<Docker::Container> containers(const QString &key = QString()) const;
     void refresh();
+    void forget(const QString &key); // po rozlaczeniu maszyny
 
     using Callback = std::function<void(const QString &mountPoint, const QString &error)>;
     void mount(const Drive &drive, Callback cb);
@@ -54,14 +58,20 @@ signals:
 
 private:
     explicit DriveManager(QObject *parent = nullptr);
-    void parse(const QByteArray &json);
+    QVector<Drive> parse(const QByteArray &json, const QString &key) const;
     void refreshDocker();
+    void refreshRemote(const QString &key);
+    void store(const QString &key, const QVector<Drive> &drives, const QList<Docker::Container> *containers);
 
-    QVector<Drive> m_drives;
-    QString m_signature;
+    struct State
+    {
+        QVector<Drive> drives;
+        QList<Docker::Container> containers;
+        QString signature;
+        QProcess *proc = nullptr;
+    };
+    QHash<QString, State> m_state;
     QTimer m_timer;
     QProcess *m_proc = nullptr;
     QProcess *m_dockerProc = nullptr;
-    QList<Docker::Container> m_containers;
-    QString m_dockerSignature;
 };

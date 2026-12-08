@@ -4,7 +4,6 @@
 #include <QList>
 #include <QString>
 
-#include <functional>
 
 class QListWidget;
 class QLineEdit;
@@ -31,7 +30,7 @@ struct SshSite
     static QStringList sshConfigHosts(); // wpisy "Host" z ~/.ssh/config
 };
 
-// "Dodaj medium" / "Edytuj": wybor typu (na razie SCP/SSH) + dane polaczenia.
+// "Dodaj maszyne zdalna" / "Edytuj": dane polaczenia SSH.
 class MediumDialog : public QDialog
 {
     Q_OBJECT
@@ -67,16 +66,3 @@ private:
     QListWidget *m_list;
     SshSite m_chosen;
 };
-
-namespace SshMount {
-
-using Callback = std::function<void(const QString &mountPoint, const QString &error)>;
-
-QString mountPointFor(const SshSite &site);
-bool isConnected(const SshSite &site);
-
-// Montuje site przez sshfs. Najpierw klucz (bez pytania), a gdy serwer go
-// odrzuci - pyta o uzytkownika i haslo.
-void connect(const SshSite &site, QWidget *parent, Callback cb);
-
-}

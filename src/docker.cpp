@@ -1,4 +1,6 @@
 #include "docker.h"
+#include "fileops.h"
+#include "remote.h"
 
 #include <QApplication>
 #include <QDesktopServices>
@@ -10,6 +12,8 @@
 #include <QProgressDialog>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+
+#include <memory>
 
 // ---------------------------------------------------------------------------
 // Vfs
@@ -66,6 +70,8 @@ QString parentOf(const QString &path)
     QString c, i;
     if (parseDocker(path, &c, &i))
         return i == QLatin1String("/") ? QString() : dockerPath(c, QFileInfo(i).path());
+    if (Remote::isMountRoot(path))
+        return QString(); // "/" maszyny zdalnej
     QDir d(path);
     if (d.isRoot())
         return QString();
@@ -130,9 +136,34 @@ bool openFile(const QString &path, QString *error)
 
 namespace Docker {
 
-// Uruchamia proces; jesli jest okno postepu, UI zyje i mozna anulowac.
-static bool run(const QStringList &args, QByteArray *out, QString *error, QProgressDialog *progress,
-                int timeoutMs = 120000)
+// "klucz:kontener" (maszyna zdalna) albo "kontener" (lokalnie)
+static void splitRef(const QString &ref, QString *key, QString *name)
+{
+    const int colon = ref.indexOf(':');
+    if (key)
+        *key = colon > 0 ? ref.left(colon) : QString();
+    if (name)
+        *name = colon > 0 ? ref.mid(colon + 1) : ref;
+}
+
+static bool runLocal(const QStringList &args, QByteArray *out, QString *error, QProgressDialog *progress,
+                     int timeoutMs);
+
+// docker lokalnie albo na maszynie zdalnej (przez jej polaczenie SSH).
+static bool run(const QString &key, const QStringList &args, QByteArray *out, QString *error,
+                QProgressDialog *progress, int timeoutMs = 120000)
+{
+    if (key.isEmpty())
+        return runLocal(args, out, error, progress, timeoutMs);
+    QStringList quoted;
+    for (const QString &a : args)
+        quoted << Remote::shellQuote(a);
+    return Remote::run(key, QStringLiteral("docker ") + quoted.join(' '), out, error, progress,
+                       progress ? 0 : timeoutMs);
+}
+
+static bool runLocal(const QStringList &args, QByteArray *out, QString *error, QProgressDialog *progress,
+                     int timeoutMs)
 {
     QProcess p;
     p.start(QStringLiteral("docker"), args);
@@ -179,14 +210,14 @@ bool available()
     return has;
 }
 
-QList<Container> running(bool *ok)
+QList<Container> running(bool *ok, const QString &key)
 {
     QList<Container> out;
     QByteArray data;
-    const bool success = available()
-        && run({QStringLiteral("ps"), QStringLiteral("--format"),
-                QStringLiteral("{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}")},
-               &data, nullptr, nullptr, 5000);
+    const bool success = (!key.isEmpty() || available())
+        && run(key, {QStringLiteral("ps"), QStringLiteral("--format"),
+                     QStringLiteral("{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}")},
+               &data, nullptr, nullptr, 8000);
     if (ok)
         *ok = success;
     if (!success)
@@ -204,7 +235,9 @@ QList<Container> running(bool *ok)
 bool exec(const QString &container, const QStringList &cmd, QString *error, QByteArray *out,
           QProgressDialog *progress)
 {
-    return run(QStringList{QStringLiteral("exec"), container} + cmd, out, error, progress);
+    QString key, name;
+    splitRef(container, &key, &name);
+    return run(key, QStringList{QStringLiteral("exec"), name} + cmd, out, error, progress);
 }
 
 // Listowanie przez sh + stat: dziala w obrazach Debian/Ubuntu i Alpine (busybox).
@@ -255,52 +288,137 @@ bool list(const QString &container, const QString &inner, QList<Entry> *out, QSt
     return true;
 }
 
-// "kontener:/sciezka" dla docker cp
-static QString cpArg(const QString &path)
+// Miejsce w sensie "na ktorej maszynie i pod jaka sciezka" - dla docker cp.
+namespace {
+struct Loc
 {
-    QString c, i;
-    if (Vfs::parseDocker(path, &c, &i))
-        return c + ':' + i;
-    return path;
+    bool docker = false;
+    QString key;   // maszyna ("" = ten komputer)
+    QString name;  // kontener
+    QString path;  // sciezka w kontenerze albo na maszynie
+};
+
+Loc locOf(const QString &p)
+{
+    Loc l;
+    QString ref, inner;
+    if (Vfs::parseDocker(p, &ref, &inner)) {
+        l.docker = true;
+        splitRef(ref, &l.key, &l.name);
+        l.path = inner;
+    } else {
+        l.key = Remote::keyOf(p);
+        l.path = l.key.isEmpty() ? p : Remote::remotePath(p);
+    }
+    return l;
+}
+
+QString cpArg(const Loc &l)
+{
+    return l.docker ? l.name + ':' + l.path : l.path;
+}
+
+// Katalog tymczasowy na danej maszynie: sciezka na maszynie + jak widac go stad.
+struct Staging
+{
+    QString hostPath;
+    QString localView;
+    QString key;
+    std::unique_ptr<QTemporaryDir> local;
+    bool ok = false;
+    ~Staging()
+    {
+        if (!key.isEmpty() && !hostPath.isEmpty())
+            Remote::run(key, QStringLiteral("rm -rf -- %1").arg(Remote::shellQuote(hostPath)));
+    }
+};
+
+void makeStaging(const QString &key, Staging *st, QString *error)
+{
+    if (key.isEmpty()) { // lokalnie - sprzata QTemporaryDir
+        st->local = std::make_unique<QTemporaryDir>();
+        st->ok = st->local->isValid();
+        if (st->ok)
+            st->localView = st->local->path();
+        else if (error)
+            *error = QObject::tr("Nie można utworzyć katalogu tymczasowego.");
+        return;
+    }
+    QByteArray out;
+    if (!Remote::run(key, QStringLiteral("mktemp -d /tmp/totaler-XXXXXX"), &out, error))
+        return;
+    st->hostPath = QString::fromUtf8(out).trimmed();
+    st->key = key;
+    st->localView = Remote::localPath(key, st->hostPath);
+    st->ok = !st->hostPath.isEmpty();
+}
 }
 
 bool copy(const QString &src, const QString &dst, QProgressDialog *progress, QString *error)
 {
     if (progress) {
-        progress->setLabelText(src);
+        progress->setLabelText(Remote::displayPath(src));
         QApplication::processEvents();
     }
-    QString sc, si, dc, di;
-    const bool srcDocker = Vfs::parseDocker(src, &sc, &si);
-    const bool dstDocker = Vfs::parseDocker(dst, &dc, &di);
+    const Loc s = locOf(src), d = locOf(dst);
 
-    if (!srcDocker && !dstDocker) {
-        if (error)
-            *error = QObject::tr("Wewnętrzny błąd: kopiowanie lokalne przez docker.");
-        return false;
-    }
-    // W obrebie jednego kontenera - zwykle cp -a w srodku
-    if (srcDocker && dstDocker && sc == dc) {
-        const QString from = Vfs::isDir(dst) && Vfs::isDir(src) ? si + QStringLiteral("/.") : si;
-        return exec(sc, {QStringLiteral("cp"), QStringLiteral("-a"), from, di}, error, nullptr, progress);
-    }
-    // Miedzy roznymi kontenerami - przez katalog tymczasowy
-    if (srcDocker && dstDocker) {
-        QTemporaryDir tmp;
-        if (!tmp.isValid()) {
-            if (error)
-                *error = QObject::tr("Nie można utworzyć katalogu tymczasowego.");
+    // Bez kontenerow: na jednej maszynie zdalnej - cp na niej; inaczej przez system plikow (sshfs)
+    if (!s.docker && !d.docker) {
+        if (!s.key.isEmpty() && s.key == d.key)
+            return Remote::copy(src, dst, progress, error);
+        if (!FileOps::copyPath(src, dst, progress)) {
+            if (error && error->isEmpty())
+                *error = QObject::tr("Kopiowanie nie powiodło się.");
             return false;
         }
-        const QString local = tmp.filePath(Vfs::fileName(src));
-        return copy(src, local, progress, error) && copy(local, dst, progress, error);
+        return true;
     }
-    // Lokalny <-> kontener: docker cp. Gdy cel istnieje i oba sa katalogami,
-    // "zrodlo/." laczy zawartosc zamiast tworzyc podkatalog.
-    QString from = cpArg(src);
-    if (Vfs::isDir(src) && Vfs::isDir(dst))
-        from += QStringLiteral("/.");
-    return run({QStringLiteral("cp"), from, cpArg(dst)}, nullptr, error, progress);
+    // W obrebie jednego kontenera - cp -a w srodku
+    if (s.docker && d.docker && s.key == d.key && s.name == d.name) {
+        const QString from = Vfs::isDir(dst) && Vfs::isDir(src) ? s.path + QStringLiteral("/.") : s.path;
+        return exec(s.key.isEmpty() ? s.name : s.key + ':' + s.name,
+                    {QStringLiteral("cp"), QStringLiteral("-a"), from, d.path}, error, nullptr, progress);
+    }
+    // Ta sama maszyna, jedna strona to kontener - docker cp na tej maszynie
+    if (s.key == d.key && s.docker != d.docker) {
+        QString from = cpArg(s);
+        if (Vfs::isDir(src) && Vfs::isDir(dst))
+            from += QStringLiteral("/."); // istniejacy katalog: polacz zawartosc
+        return run(s.key, {QStringLiteral("cp"), from, cpArg(d)}, nullptr, error, progress);
+    }
+    // Dwa kontenery na jednej maszynie - przez katalog tymczasowy na niej
+    if (s.key == d.key) {
+        Staging st;
+        makeStaging(s.key, &st, error);
+        if (!st.ok)
+            return false;
+        const QString mid = st.localView + '/' + Vfs::fileName(src);
+        return copy(src, mid, progress, error) && copy(mid, dst, progress, error);
+    }
+    // Rozne maszyny. Strona z kontenerem: przenies dane na jej maszyne / z niej przez katalog tymczasowy.
+    if (d.docker && !s.docker) {
+        Staging st;
+        makeStaging(d.key, &st, error);
+        if (!st.ok)
+            return false;
+        const QString mid = st.localView + '/' + Vfs::fileName(src);
+        return copy(src, mid, progress, error) && copy(mid, dst, progress, error);
+    }
+    if (s.docker && !d.docker) {
+        Staging st;
+        makeStaging(s.key, &st, error);
+        if (!st.ok)
+            return false;
+        const QString mid = st.localView + '/' + Vfs::fileName(src);
+        return copy(src, mid, progress, error) && copy(mid, dst, progress, error);
+    }
+    // Dwa kontenery na roznych maszynach - przez ten komputer
+    Staging st;
+    makeStaging(QString(), &st, error);
+    if (!st.ok)
+        return false;
+    const QString mid = st.localView + '/' + Vfs::fileName(src);
+    return copy(src, mid, progress, error) && copy(mid, dst, progress, error);
 }
 
 bool remove(const QString &path, QString *error)
@@ -328,6 +446,8 @@ bool move(const QString &src, const QString &dst, QProgressDialog *progress, QSt
         return false;
     if (Vfs::isDocker(src))
         return remove(src, error);
+    if (Remote::isRemote(src))
+        return Remote::remove(src, error);
     QFileInfo fi(src);
     const bool ok = fi.isDir() && !fi.isSymLink() ? QDir(src).removeRecursively() : QFile::remove(src);
     if (!ok && error)
@@ -378,12 +498,14 @@ QString fetchToTemp(const QString &path, QString *error)
     QString c, i;
     if (!Vfs::parseDocker(path, &c, &i))
         return path;
-    const QString dir = QDir::tempPath() + QStringLiteral("/totaler-docker/") + c + QFileInfo(i).path();
+    QString key, name;
+    splitRef(c, &key, &name);
+    const QString dir = QDir::tempPath() + QStringLiteral("/totaler-docker/") + name + QFileInfo(i).path();
     QDir().mkpath(dir);
     const QString local = dir + '/' + QFileInfo(i).fileName();
     if (QFileInfo::exists(local))
         QFile::remove(local);
-    if (!run({QStringLiteral("cp"), c + ':' + i, local}, nullptr, error, nullptr))
+    if (!copy(path, local, nullptr, error))
         return QString();
     return local;
 }
@@ -393,9 +515,17 @@ bool openTerminal(const QString &path)
     QString c, i;
     if (!Vfs::parseDocker(path, &c, &i))
         return false;
-    const QStringList dockerCmd = {QStringLiteral("docker"), QStringLiteral("exec"), QStringLiteral("-it"),
-                                   QStringLiteral("-w"), i, c, QStringLiteral("sh"), QStringLiteral("-c"),
-                                   QStringLiteral("command -v bash >/dev/null && exec bash || exec sh")};
+    QString key, name;
+    splitRef(c, &key, &name);
+    QStringList dockerCmd = {QStringLiteral("docker"), QStringLiteral("exec"), QStringLiteral("-it"),
+                             QStringLiteral("-w"), i, name, QStringLiteral("sh"), QStringLiteral("-c"),
+                             QStringLiteral("command -v bash >/dev/null && exec bash || exec sh")};
+    if (!key.isEmpty()) { // kontener na maszynie zdalnej - przez jej polaczenie SSH
+        QStringList quoted;
+        for (const QString &a : dockerCmd)
+            quoted << Remote::shellQuote(a);
+        dockerCmd = QStringList{QStringLiteral("ssh")} + Remote::sshArgs(key, true) + QStringList{quoted.join(' ')};
+    }
     const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toUpper();
     if (desktop.contains(QLatin1String("KDE")) && !QStandardPaths::findExecutable(QStringLiteral("konsole")).isEmpty())
         return QProcess::startDetached(QStringLiteral("konsole"), QStringList{QStringLiteral("-e")} + dockerCmd);

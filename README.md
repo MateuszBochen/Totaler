@@ -14,8 +14,12 @@ One window, a single application instance, everything reachable from the keyboar
   - USB sticks and disks appear right away in the bar above each panel;
   - mounting and ejecting work without root (udisks);
   - **Ctrl+F** opens the drive list.
-- **SSH / SCP (sshfs).** If your default key works, Totaler connects straight away. Otherwise it asks for a user name and password. Connections can be saved. Hosts from `~/.ssh/config` appear in the drive list.
-- **Docker containers.** Running containers appear in the drive list. You can browse them, copy files into and out of them, and open a terminal inside them.
+- **Remote machines (SSH), per panel.** One panel can be on this computer and the other on a server, or both on different servers. A panel on a remote machine behaves as if Totaler ran there: its drive bar shows that machine's disks, the **Dyski** menu lists that machine's Docker containers, `/` and `~` mean the remote root and home, and F9 opens a shell on the remote machine in the panel's directory. Copying and moving work in every direction: local ↔ remote, between two machines, and into or out of containers on a remote machine. Operations inside one machine (copy, move, delete, directory size) run there over SSH, so the data never passes through your computer.
+  - **Login:** your SSH key first (`~/.ssh`, ssh-agent, `~/.ssh/config`). If the server refuses it, Totaler asks for a user name and password once. Passwords are never saved.
+  - **One connection per machine:** an SSH ControlMaster. Files go through sshfs over that same connection, so you only log in once.
+  - **Lost connection:** if the session expires or the network drops, Totaler shows one message with a **reconnect** option. Cancel really cancels, with no repeated password prompts.
+  - **Saved machines:** add them with the **+** button or **Dyski → Dodaj maszynę zdalną...**. Hosts from `~/.ssh/config` also appear in the **Dyski** menu. Disconnect from the machine button at the left of the drive bar.
+- **Docker containers.** Running containers (local or on the panel's remote machine) appear in the drive list. You can browse them, copy files into and out of them, and open a terminal inside them.
 - **Embedded terminal (F9)** below the file list, opened in the active panel's folder.
 - **Drag & drop:**
   - between panels;
@@ -38,10 +42,10 @@ sudo apt install ./totaler_*.deb
 
 Recommended extras (installed automatically when available):
 - `udisks2`: mounting drives;
-- `sshfs`: SSH connections;
+- `sshfs` and `openssh-client`: remote machines;
 - `libqt5svg5`: SVG icon.
 
-Docker support needs `docker` in your `PATH` and access to it without `sudo` (the `docker` group).
+Docker support needs `docker` in your `PATH` and access to it without `sudo` (the `docker` group). The same applies on a remote machine: its containers are shown when the remote user can run `docker` there. Mounting an unmounted disk on a remote machine works only where its polkit allows `udisksctl` over SSH (usually it needs root), and moving to the trash there needs `gio`. Otherwise Totaler offers permanent deletion.
 
 ## Totaler as the default file manager
 
@@ -183,7 +187,8 @@ src/
   dirmodel.*          folder model (local and inside containers)
   drivemanager.*      drive detection and mounting, container list
   drivebar.*          drive buttons and the "Drives" menu
-  sshconnect.*        SSH/SCP connections (sshfs)
+  remote.*            remote machines: SSH ControlMaster, sshfs mount of /, commands over SSH
+  sshconnect.*        saved remote machines, add/manage dialogs
   docker.*            docker://container/... paths
   terminalwidget.*    embedded terminal (QMLTermWidget)
   terminal.qml

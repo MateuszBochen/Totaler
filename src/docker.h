@@ -48,7 +48,8 @@ struct Entry
 };
 
 bool available();
-QList<Container> running(bool *ok = nullptr);
+// key: maszyna zdalna ("" = ten komputer). Sciezki kontenerow na maszynie: docker://klucz:kontener/...
+QList<Container> running(bool *ok = nullptr, const QString &key = QString());
 
 bool list(const QString &container, const QString &inner, QList<Entry> *out, QString *error);
 bool exec(const QString &container, const QStringList &cmd, QString *error = nullptr,

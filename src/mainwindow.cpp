@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "remote.h"
 #include "filemanager1.h"
 #include "appfinder.h"
 #include "docker.h"
@@ -9,6 +10,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QDBusMessage>
 #include <QDBusConnectionInterface>
@@ -52,6 +55,8 @@ static bool removeAny(const QString &path, QString *error)
 {
     if (Vfs::isDocker(path))
         return Docker::remove(path, error);
+    if (Remote::isRemote(path))
+        return Remote::remove(path, error); // rm na maszynie - szybciej niz przez sshfs
     return FileOps::removePath(path);
 }
 
@@ -73,13 +78,13 @@ static QString uniqueCopyNameAny(const QString &path)
 }
 
 // Sciezka wpisana przez uzytkownika: bezwzgledna, docker:// albo wzgledna do katalogu panelu
+// Na maszynie zdalnej "/x" i "~/x" oznaczaja sciezki na niej; "serwer:/x" - na wskazanej maszynie.
 static QString resolvePath(const QString &base, const QString &input)
 {
-    if (Vfs::isDocker(input) || input.startsWith('/'))
-        return Vfs::clean(input);
-    if (input.startsWith('~'))
-        return QDir::cleanPath(QDir::homePath() + input.mid(1));
-    return Vfs::clean(Vfs::join(base, input));
+    const QString t = Remote::fromInput(input, base);
+    if (Vfs::isDocker(t) || t.startsWith('/'))
+        return Vfs::clean(t);
+    return Vfs::clean(Vfs::join(base, t));
 }
 
 MainWindow::MainWindow(QWidget *parent)
@@ -199,6 +204,8 @@ MainWindow::MainWindow(QWidget *parent)
         connect(p, &FilePanel::connectRequested, this, &MainWindow::connectSite);
         connect(p, &FilePanel::addMediumRequested, this, &MainWindow::addMedium);
         connect(p, &FilePanel::manageConnectionsRequested, this, &MainWindow::manageConnections);
+        connect(p, &FilePanel::disconnectRequested, this, [this](FilePanel *, const QString &key) { disconnectMachine(key); });
+        connect(p, &FilePanel::connectionLost, this, [this](FilePanel *, const QString &key) { connectionLost(key); });
         connect(p, &FilePanel::filesDropped, this, &MainWindow::handleDrop);
     }
 
@@ -208,9 +215,14 @@ MainWindow::MainWindow(QWidget *parent)
     m_hiddenAction->setChecked(m_settings.showHidden);
     m_left->setShowHidden(m_settings.showHidden);
     m_right->setShowHidden(m_settings.showHidden);
-    if (!m_left->setPath(s.value("leftPath", QDir::homePath()).toString()))
+    // Maszyna zdalna z poprzedniej sesji, ktora juz nie jest polaczona - po cichu katalog domowy
+    auto restorePath = [](const QString &saved) {
+        const QString key = Remote::keyOf(saved);
+        return key.isEmpty() || Remote::alive(key) ? saved : QDir::homePath();
+    };
+    if (!m_left->setPath(restorePath(s.value("leftPath", QDir::homePath()).toString())))
         m_left->setPath(QDir::homePath());
-    if (!m_right->setPath(s.value("rightPath", QDir::homePath()).toString()))
+    if (!m_right->setPath(restorePath(s.value("rightPath", QDir::homePath()).toString())))
         m_right->setPath(QDir::homePath());
     if (!m_settings.rememberGeometry || !restoreGeometry(s.value("geometry").toByteArray()))
         resize(m_settings.defaultSize);
@@ -535,7 +547,9 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
                 continue;
             d = uniqueCopyNameAny(d); // kopia w tym samym katalogu
         }
-        const bool remote = Vfs::isDocker(s) || Vfs::isDocker(d);
+        const bool viaDocker = Vfs::isDocker(s) || Vfs::isDocker(d);
+        // Oba po tej samej maszynie zdalnej: cp/mv na niej, bez przesylania danych tutaj i z powrotem
+        const bool sameRemote = !viaDocker && Remote::isRemote(s) && Remote::keyOf(s) == Remote::keyOf(d);
         if ((Vfs::clean(d) + '/').startsWith(Vfs::clean(s) + '/') && Vfs::isDir(s)) {
             errors << tr("%1: nie można skopiować katalogu do niego samego").arg(s);
             continue;
@@ -555,8 +569,10 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
 
         bool done;
         QString err;
-        if (remote)
+        if (viaDocker)
             done = move ? Docker::move(s, d, &progress, &err) : Docker::copy(s, d, &progress, &err);
+        else if (sameRemote)
+            done = move ? Remote::move(s, d, &progress, &err) : Remote::copy(s, d, &progress, &err);
         else
             done = move ? FileOps::movePath(s, d, &progress) : FileOps::copyPath(s, d, &progress);
         if (progress.wasCanceled())
@@ -567,12 +583,28 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
     progress.setValue(src.size());
 
     active()->clearSelection();
-    // W kontenerze nie ma powiadomien o zmianach - odswiez panele recznie.
-    for (FilePanel *p : {m_left, m_right})
-        if (Vfs::isDocker(p->currentPath()))
-            p->refresh();
+    refreshNonLocal();
     if (!errors.isEmpty())
         QMessageBox::warning(this, title, tr("Nie udało się:\n%1").arg(errors.join('\n')));
+}
+
+// W kontenerze i na maszynie zdalnej nie ma powiadomien o zmianach - odswiez panele recznie.
+// sshfs pamieta liste katalogu przez sekunde - zmiany zrobione poleceniem na maszynie
+// widac dopiero potem, wiec panele zdalne odswiezaja sie jeszcze raz.
+void MainWindow::refreshNonLocal()
+{
+    for (FilePanel *p : {m_left, m_right}) {
+        const QString path = p->currentPath();
+        if (Vfs::isDocker(path) || Remote::isRemote(path))
+            p->refresh();
+        if (Remote::isRemote(path)) {
+            QPointer<FilePanel> panel(p);
+            QTimer::singleShot(2100, this, [panel, path]() {
+                if (panel && panel->currentPath() == path)
+                    panel->refresh();
+            });
+        }
+    }
 }
 
 void MainWindow::makeDir()
@@ -640,22 +672,29 @@ void MainWindow::deleteItems(bool permanent)
             QString err;
             if (!removeAny(p, &err))
                 errors << (err.isEmpty() ? p : QStringLiteral("%1: %2").arg(p, err));
+        } else if (Remote::isRemote(p)) {
+            QString err;
+            if (!Remote::trash(p, &err)) // kosz na maszynie zdalnej (gio), jesli jest
+                noTrash << p;
         } else if (!QFile::moveToTrash(p)) {
-            noTrash << p; // np. dysk SSH albo pendrive bez kosza
+            noTrash << p; // np. pendrive bez kosza
         }
     }
     QApplication::restoreOverrideCursor();
     if (!noTrash.isEmpty()
         && QMessageBox::question(this, tr("Usuń"),
-               tr("Tych elementów nie można przenieść do kosza (np. dysk zdalny):\n%1\n\nUsunąć je TRWALE?")
+               tr("Tych elementów nie można przenieść do kosza:\n%1\n\nUsunąć je TRWALE?")
                    .arg(noTrash.join('\n'))) == QMessageBox::Yes) {
-        for (const QString &p : noTrash)
-            if (!FileOps::removePath(p))
-                errors << p;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        for (const QString &p : noTrash) {
+            QString err;
+            if (!removeAny(p, &err))
+                errors << (err.isEmpty() ? p : QStringLiteral("%1: %2").arg(p, err));
+        }
+        QApplication::restoreOverrideCursor();
     }
     active()->clearSelection();
-    if (Vfs::isDocker(active()->currentPath()))
-        active()->refresh();
+    refreshNonLocal();
     if (!errors.isEmpty())
         QMessageBox::warning(this, tr("Usuń"), tr("Nie udało się usunąć:\n%1").arg(errors.join('\n')));
 }
@@ -808,6 +847,8 @@ void MainWindow::copyPathToClipboard()
     QStringList src = sources();
     if (src.isEmpty())
         src << active()->currentPath();
+    for (QString &p : src)
+        p = Remote::scpPath(p); // na maszynie zdalnej: user@host:/sciezka
     QApplication::clipboard()->setText(src.join('\n'));
     statusBar()->showMessage(tr("Skopiowano ścieżkę"), 2000);
 }
@@ -843,6 +884,19 @@ void MainWindow::openTerminal()
     if (Vfs::isDocker(active()->currentPath())) {
         if (!Docker::openTerminal(active()->currentPath()))
             QMessageBox::warning(this, tr("Terminal"), tr("Nie udało się otworzyć terminala w kontenerze."));
+        return;
+    }
+    const QString key = Remote::keyOf(active()->currentPath());
+    if (!key.isEmpty()) { // powloka na maszynie zdalnej w katalogu panelu
+        const QStringList cmd = QStringList{QStringLiteral("ssh")} + Remote::sshArgs(key, true)
+            + QStringList{QStringLiteral("cd -- %1 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l")
+                              .arg(Remote::shellQuote(Remote::remotePath(active()->currentPath())))};
+        const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toUpper();
+        const bool konsole = desktop.contains(QLatin1String("KDE"))
+                             && !QStandardPaths::findExecutable(QStringLiteral("konsole")).isEmpty();
+        if (!QProcess::startDetached(konsole ? QStringLiteral("konsole") : QStringLiteral("x-terminal-emulator"),
+                                     QStringList{QStringLiteral("-e")} + cmd))
+            QMessageBox::warning(this, tr("Terminal"), tr("Nie znaleziono emulatora terminala."));
         return;
     }
     if (!AppFinder::openTerminal(active()->currentPath()))
@@ -902,9 +956,14 @@ void MainWindow::showProperties()
         return;
     }
 
+    const bool remote = Remote::isRemote(src.first());
     QApplication::setOverrideCursor(Qt::WaitCursor);
     qint64 total = 0, files = 0;
     for (const QString &p : src) {
+        if (remote) { // du na maszynie zdalnej zamiast przegladania przez siec
+            total += qMax<qint64>(0, Remote::diskUsage(p));
+            continue;
+        }
         qint64 n = 0;
         total += FileOps::totalSize(p, &n);
         files += n;
@@ -928,11 +987,11 @@ void MainWindow::showProperties()
         iconLabel->setPixmap(QIcon::fromTheme(mime.iconName(), QIcon::fromTheme(mime.genericIconName())).pixmap(48, 48));
         form->addRow(iconLabel, new QLabel(QStringLiteral("<b>%1</b>").arg(fi.fileName().toHtmlEscaped()), &dlg));
         addRow(tr("Typ:"), QStringLiteral("%1 (%2)").arg(mime.comment(), mime.name()));
-        addRow(tr("Lokalizacja:"), fi.absolutePath());
+        addRow(tr("Lokalizacja:"), Remote::displayPath(fi.absolutePath()));
         if (fi.isSymLink())
             addRow(tr("Dowiązanie do:"), fi.symLinkTarget());
         addRow(tr("Rozmiar:"), sizeText(total));
-        if (fi.isDir())
+        if (fi.isDir() && !remote)
             addRow(tr("Zawiera:"), tr("%1 plików").arg(loc.toString(files)));
         if (fi.birthTime().isValid())
             addRow(tr("Utworzono:"), loc.toString(fi.birthTime(), QLocale::LongFormat));
@@ -941,9 +1000,10 @@ void MainWindow::showProperties()
         addRow(tr("Uprawnienia:"), permString(fi.permissions()));
     } else {
         addRow(tr("Zaznaczono:"), tr("%1 elementów").arg(src.size()));
-        addRow(tr("Lokalizacja:"), active()->currentPath());
+        addRow(tr("Lokalizacja:"), Remote::displayPath(active()->currentPath()));
         addRow(tr("Rozmiar:"), sizeText(total));
-        addRow(tr("Plików razem:"), loc.toString(files));
+        if (!remote)
+            addRow(tr("Plików razem:"), loc.toString(files));
     }
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
@@ -962,7 +1022,7 @@ void MainWindow::unmountDrive(const Drive &drive, bool powerOff)
     for (FilePanel *p : {m_left, m_right}) {
         const QString path = p->currentPath();
         if (!mp.isEmpty() && (path == mp || path.startsWith(mp + '/')))
-            p->setPath(QDir::homePath());
+            p->setPath(drive.machine.isEmpty() ? QDir::homePath() : Remote::homeOf(drive.machine));
     }
 
     QApplication::setOverrideCursor(Qt::BusyCursor);
@@ -1001,21 +1061,88 @@ void MainWindow::connectSite(FilePanel *panel, const SshSite &site)
 {
     statusBar()->showMessage(tr("Łączenie z %1...").arg(site.title()));
     QPointer<FilePanel> target(panel);
-    SshMount::connect(site, this, [this, target, site](const QString &mp, const QString &err) {
+    Remote::connect(site, this, [this, target, site](const QString &key, const QString &err) {
         statusBar()->clearMessage();
         if (!err.isEmpty()) {
-            QMessageBox::warning(this, tr("SSH"), tr("Nie udało się połączyć z %1:\n\n%2").arg(site.title(), err));
+            QMessageBox::warning(this, tr("Maszyna zdalna"), tr("Nie udało się połączyć z %1:\n\n%2").arg(site.title(), err));
             return;
         }
-        if (mp.isEmpty())
+        if (key.isEmpty())
             return; // anulowano
         DriveManager::instance()->refresh();
         if (target) {
-            target->setPath(mp);
+            // Panel "przechodzi" na maszyne: katalog startowy albo domowy na niej
+            QString start = site.remotePath.trimmed();
+            if (start.startsWith('~'))
+                start = Remote::remotePath(Remote::homeOf(key)) + start.mid(1);
+            const QString path = start.isEmpty() ? Remote::homeOf(key) : Remote::localPath(key, start);
+            if (!target->setPath(path))
+                target->setPath(Remote::homeOf(key));
             setActivePanel(target);
             target->focusView();
         }
         statusBar()->showMessage(tr("Połączono z %1").arg(site.title()), 4000);
+    });
+}
+
+void MainWindow::disconnectMachine(const QString &key)
+{
+    Remote::Machine m;
+    const QString title = Remote::machine(key, &m) ? m.title() : key;
+    // Panele na tej maszynie (takze w jej kontenerach) wracaja na ten komputer
+    for (FilePanel *p : {m_left, m_right}) {
+        if (Remote::keyOf(p->currentPath()) == key) {
+            p->hideTerminal();
+            p->setPath(QDir::homePath());
+        }
+    }
+    QApplication::setOverrideCursor(Qt::BusyCursor);
+    Remote::disconnect(key);
+    QApplication::restoreOverrideCursor();
+    DriveManager::instance()->forget(key);
+    statusBar()->showMessage(tr("Rozłączono z %1").arg(title), 4000);
+}
+
+void MainWindow::connectionLost(const QString &key)
+{
+    // Jedno pytanie na raz, nawet gdy oba panele zauwaza zerwanie
+    if (m_lostPrompt.contains(key))
+        return;
+    Remote::Machine m;
+    if (!Remote::machine(key, &m)) {
+        for (FilePanel *p : {m_left, m_right})
+            if (Remote::keyOf(p->currentPath()) == key)
+                p->setPath(QDir::homePath());
+        return;
+    }
+    m_lostPrompt.insert(key);
+    const auto r = QMessageBox::question(this, tr("Maszyna zdalna"),
+        tr("Połączenie z %1 zostało zerwane (np. sesja wygasła albo sieć przestała działać).\n\n"
+           "Połączyć ponownie?").arg(m.title()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+    auto giveUp = [this, key]() {
+        m_lostPrompt.remove(key);
+        disconnectMachine(key); // sprzatanie: bez kolejnych pytan o haslo
+    };
+    if (r != QMessageBox::Yes) {
+        giveUp();
+        return;
+    }
+    const SshSite site = m.site;
+    Remote::connect(site, this, [this, key, site, giveUp](const QString &k, const QString &err) {
+        if (k.isEmpty()) { // anulowane albo blad - koniec, bez ponownego pytania
+            if (!err.isEmpty())
+                QMessageBox::warning(this, tr("Maszyna zdalna"),
+                                     tr("Nie udało się połączyć z %1:\n\n%2").arg(site.title(), err));
+            giveUp();
+            return;
+        }
+        m_lostPrompt.remove(key);
+        DriveManager::instance()->refresh();
+        for (FilePanel *p : {m_left, m_right})
+            if (Remote::keyOf(p->currentPath()) == key)
+                p->refresh();
+        statusBar()->showMessage(tr("Połączono ponownie z %1").arg(site.title()), 4000);
     });
 }
 

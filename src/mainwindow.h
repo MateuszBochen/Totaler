@@ -4,6 +4,7 @@
 #include "settingsdialog.h"
 #include "sshconnect.h"
 
+#include <QSet>
 #include <QKeySequence>
 #include <QMainWindow>
 
@@ -70,6 +71,9 @@ private:
     void connectSite(FilePanel *panel, const SshSite &site);
     void addMedium(FilePanel *panel);
     void manageConnections(FilePanel *panel);
+    void disconnectMachine(const QString &key);
+    void refreshNonLocal();
+    void connectionLost(const QString &key);
     void handleDrop(FilePanel *panel, const QStringList &files, const QString &targetDir,
                     Qt::DropAction action, const QPoint &globalPos);
 
@@ -85,4 +89,5 @@ private:
     QAction *m_aRename, *m_aCopy, *m_aMove, *m_aMkdir, *m_aMkfile, *m_aTrash, *m_aDelete;
     QAction *m_aClipCopy, *m_aClipCut, *m_aPaste, *m_aCopyPath, *m_aTerminal, *m_aTerminalExt, *m_aProps, *m_aRefresh, *m_aSettings;
     AppSettings m_settings;
+    QSet<QString> m_lostPrompt; // maszyny, o ktorych zerwanie wlasnie pytamy
 };

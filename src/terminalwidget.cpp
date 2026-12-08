@@ -1,4 +1,5 @@
 #include "terminalwidget.h"
+#include "remote.h"
 #include "docker.h"
 
 #include <QDir>
@@ -38,7 +39,19 @@ QString contextOf(const QString &path)
     QString container;
     if (Vfs::parseDocker(path, &container, nullptr))
         return QStringLiteral("docker:") + container;
+    const QString key = Remote::keyOf(path);
+    if (!key.isEmpty())
+        return QStringLiteral("ssh:") + key;
     return QStringLiteral("local");
+}
+
+// Katalog do "cd" w powloce: w kontenerze, na maszynie zdalnej albo lokalnie
+QString shellDir(const QString &path)
+{
+    QString inner;
+    if (Vfs::parseDocker(path, nullptr, &inner))
+        return inner;
+    return Remote::remotePath(path);
 }
 
 }
@@ -58,8 +71,7 @@ void TerminalWidget::openAt(const QString &path)
         return;
     }
     // Ta sama powloka - przejdz do katalogu panelu (o ile nic w niej nie dziala).
-    QString inner = path;
-    Vfs::parseDocker(path, nullptr, &inner);
+    const QString inner = shellDir(path);
     if (!busy())
         sendText(QStringLiteral("\x15 cd -- %1\n").arg(shellQuote(inner))); // Ctrl+U czysci wpisana linie
     focusTerminal();
@@ -73,11 +85,29 @@ void TerminalWidget::start(const QString &path)
     QString startDir = QDir::homePath();
     QString program;
     QStringList args;
+    const QString key = Remote::keyOf(path);
     if (Vfs::parseDocker(path, &container, &inner)) {
-        program = QStandardPaths::findExecutable(QStringLiteral("docker"));
-        args = QStringList{QStringLiteral("exec"), QStringLiteral("-it"), QStringLiteral("-w"), inner, container,
-                           QStringLiteral("sh"), QStringLiteral("-c"),
-                           QStringLiteral("command -v bash >/dev/null && exec bash || exec sh")};
+        const int colon = container.indexOf(':');
+        const QString name = colon > 0 ? container.mid(colon + 1) : container;
+        const QStringList dockerArgs = {QStringLiteral("exec"), QStringLiteral("-it"), QStringLiteral("-w"), inner, name,
+                                        QStringLiteral("sh"), QStringLiteral("-c"),
+                                        QStringLiteral("command -v bash >/dev/null && exec bash || exec sh")};
+        if (key.isEmpty()) {
+            program = QStandardPaths::findExecutable(QStringLiteral("docker"));
+            args = dockerArgs;
+        } else { // kontener na maszynie zdalnej
+            QStringList quoted;
+            for (const QString &a : dockerArgs)
+                quoted << shellQuote(a);
+            program = QStandardPaths::findExecutable(QStringLiteral("ssh"));
+            args = Remote::sshArgs(key, true) + QStringList{QStringLiteral("docker ") + quoted.join(' ')};
+        }
+    } else if (!key.isEmpty()) {
+        // Powloka na maszynie zdalnej, w katalogu panelu - przez istniejace polaczenie SSH
+        program = QStandardPaths::findExecutable(QStringLiteral("ssh"));
+        args = Remote::sshArgs(key, true)
+               + QStringList{QStringLiteral("cd -- %1 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l")
+                                 .arg(shellQuote(Remote::remotePath(path)))};
     } else {
         startDir = path;
     }

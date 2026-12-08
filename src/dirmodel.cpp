@@ -1,4 +1,5 @@
 #include "dirmodel.h"
+#include "remote.h"
 #include "docker.h"
 
 #include <QDateTime>
@@ -79,9 +80,11 @@ bool DirModel::setPath(const QString &path, QString *error)
     QVector<Entry> oldEntries = m_entries;
     m_path = clean;
     m_remote = remote;
+    m_network = Remote::isRemote(clean);
     if (!load(error)) {
         m_path = oldPath;
         m_remote = oldRemote;
+        m_network = Remote::isRemote(oldPath);
         m_entries = oldEntries;
         return false;
     }
@@ -356,12 +359,12 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
             if (e.icon.isNull()) {
                 if (e.parent) {
                     e.icon = QIcon::fromTheme(QStringLiteral("go-up"), m_iconProvider.icon(QFileIconProvider::Folder));
-                } else if (!m_remote) {
+                } else if (!m_remote && !m_network) {
                     e.icon = m_iconProvider.icon(e.info);
                 } else if (e.dir) {
                     e.icon = QIcon::fromTheme(e.link ? QStringLiteral("folder-link") : QStringLiteral("folder"),
                                               m_iconProvider.icon(QFileIconProvider::Folder));
-                } else { // w kontenerze: ikona po rozszerzeniu
+                } else { // w kontenerze i na maszynie zdalnej: ikona po rozszerzeniu (bez czytania pliku)
                     const QMimeType mt = m_mimeDb.mimeTypeForFile(e.name, QMimeDatabase::MatchExtension);
                     e.icon = QIcon::fromTheme(mt.iconName(), QIcon::fromTheme(mt.genericIconName(),
                                               m_iconProvider.icon(QFileIconProvider::File)));

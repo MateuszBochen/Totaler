@@ -32,6 +32,7 @@ add_executable(totaler
     src/appfinder.cpp
     src/settingsdialog.cpp
     src/sshconnect.cpp
+    src/remote.cpp
     src/docker.cpp
     src/terminalwidget.cpp
     src/filemanager1.cpp
@@ -62,5 +63,5 @@ set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_SECTION utils)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)   # zaleznosci (libqt5...) wykrywane automatycznie
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "qml-module-termwidget | qml-module-qmltermwidget, qml-module-qtquick2")  # terminal pod lista plikow
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libqt5svg5, udisks2, sshfs, qttranslations5-l10n")  # ikona SVG, montowanie dyskow, SSH
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libqt5svg5, udisks2, sshfs, openssh-client, qttranslations5-l10n")  # ikona SVG, montowanie dyskow, SSH
 include(CPack)

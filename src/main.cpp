@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "filemanager1.h"
 #include "settingsdialog.h"
+#include "remote.h"
 
 #include <QApplication>
 #include <QPushButton>
@@ -89,6 +90,10 @@ protected:
 // wysyla jej sygnal "pokaz sie" i od razu konczy dzialanie.
 int main(int argc, char *argv[])
 {
+    // Uruchomiony przez ssh jako SSH_ASKPASS - tylko podaje haslo z okienka Totalera
+    if (!qEnvironmentVariableIsEmpty("TOTALER_ASKPASS_SERVER"))
+        return Remote::askpassMain(argc, argv);
+
     // Na Waylandzie zawsze przez XWayland: Qt5 na natywnym Waylandzie (Plasma 6)
     // gubi odswiezanie okna (dziury, stara zawartosc do czasu najechania mysza)
     // i nie obsluguje przezroczystosci okna. Mozna to obejsc ustawiajac QT_QPA_PLATFORM.
@@ -159,6 +164,7 @@ int main(int argc, char *argv[])
         server.listen(key);
     }
 
+    Remote::cleanupStale(); // stare/martwe polaczenia z maszynami zdalnymi
     MainWindow w;
     w.show();
     if (!openPath.isEmpty()) {

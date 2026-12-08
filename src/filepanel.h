@@ -60,6 +60,8 @@ signals:
     void connectRequested(FilePanel *panel, const SshSite &site);
     void addMediumRequested(FilePanel *panel);
     void manageConnectionsRequested(FilePanel *panel);
+    void disconnectRequested(FilePanel *panel, const QString &machineKey);
+    void connectionLost(FilePanel *panel, const QString &machineKey);
     void filesDropped(FilePanel *panel, const QStringList &files, const QString &targetDir,
                       Qt::DropAction action, const QPoint &globalPos);
 

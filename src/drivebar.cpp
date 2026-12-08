@@ -1,9 +1,11 @@
 #include "drivebar.h"
 #include "docker.h"
+#include "remote.h"
 
 #include <QDir>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QMessageBox>
 #include <QToolButton>
 
 static QString elide(const QString &s, int max = 14)
@@ -25,17 +27,68 @@ DriveBar::DriveBar(QWidget *parent)
     m_more->setPopupMode(QToolButton::InstantPopup);
     m_more->setAutoRaise(true);
     m_more->setFocusPolicy(Qt::NoFocus);
-    m_more->setToolTip(tr("Dyski i połączenia (Ctrl+F, Alt+F1 / Alt+F2)"));
+    m_more->setToolTip(tr("Dyski, kontenery i maszyny zdalne (Ctrl+F, Alt+F1 / Alt+F2)"));
     auto *menu = new QMenu(m_more);
     connect(menu, &QMenu::aboutToShow, this, [this, menu]() { fillMenu(menu); });
+    // Prawy przycisk na zapisanej maszynie zdalnej: Usun
+    menu->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(menu, &QWidget::customContextMenuRequested, this, [this, menu](const QPoint &pos) {
+        QAction *a = menu->actionAt(pos);
+        if (!a || !a->property("siteIndex").isValid())
+            return;
+        const int idx = a->property("siteIndex").toInt();
+        const QList<SshSite> sites = SshSite::loadSaved();
+        if (idx < 0 || idx >= sites.size())
+            return;
+        const SshSite site = sites[idx];
+        QMenu ctx;
+        QAction *del = ctx.addAction(QIcon::fromTheme(QStringLiteral("edit-delete")), tr("Usuń"));
+        if (ctx.exec(menu->mapToGlobal(pos)) != del)
+            return;
+        menu->close();
+        if (QMessageBox::question(this, tr("Usuń"), tr("Usunąć maszynę \"%1\" z listy?").arg(site.title()))
+            != QMessageBox::Yes)
+            return;
+        QList<SshSite> all = SshSite::loadSaved();
+        for (int i = 0; i < all.size(); ++i) {
+            if (all[i].sameServer(site) && all[i].name == site.name) {
+                all.removeAt(i);
+                break;
+            }
+        }
+        SshSite::saveAll(all);
+    });
     m_more->setMenu(menu);
 
     auto *add = new QToolButton(this);
     add->setIcon(QIcon::fromTheme(QStringLiteral("list-add")));
     add->setAutoRaise(true);
     add->setFocusPolicy(Qt::NoFocus);
-    add->setToolTip(tr("Dodaj medium (SCP/SSH)"));
+    add->setToolTip(tr("Połącz z maszyną zdalną (SSH)"));
     connect(add, &QToolButton::clicked, this, &DriveBar::addMediumRequested);
+
+    // Pokazywany, gdy panel jest na maszynie zdalnej: jej nazwa + menu (rozlacz / wroc)
+    m_machineButton = new QToolButton(this);
+    m_machineButton->setIcon(QIcon::fromTheme(QStringLiteral("network-server")));
+    m_machineButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_machineButton->setPopupMode(QToolButton::InstantPopup);
+    m_machineButton->setAutoRaise(true);
+    m_machineButton->setFocusPolicy(Qt::NoFocus);
+    QFont mf = m_machineButton->font();
+    mf.setBold(true);
+    m_machineButton->setFont(mf);
+    auto *mmenu = new QMenu(m_machineButton);
+    connect(mmenu, &QMenu::aboutToShow, this, [this, mmenu]() {
+        mmenu->clear();
+        mmenu->addAction(QIcon::fromTheme(QStringLiteral("computer")), tr("Wróć na ten komputer"), this,
+                         [this]() { emit pathRequested(QDir::homePath()); });
+        const QString key = m_machine;
+        mmenu->addAction(QIcon::fromTheme(QStringLiteral("network-disconnect")), tr("Rozłącz"), this,
+                         [this, key]() { emit disconnectRequested(key); });
+    });
+    m_machineButton->setMenu(mmenu);
+    m_machineButton->hide();
+    m_layout->addWidget(m_machineButton);
 
     m_layout->addStretch(1);
     m_layout->addWidget(add);
@@ -51,8 +104,16 @@ void DriveBar::rebuild()
     m_buttons.clear();
     m_shown.clear();
 
-    int pos = 0;
-    for (const Drive &d : DriveManager::instance()->drives()) {
+    Remote::Machine m;
+    const bool remote = Remote::machine(m_machine, &m);
+    m_machineButton->setVisible(remote);
+    if (remote) {
+        m_machineButton->setText(elide(m.title(), 20));
+        m_machineButton->setToolTip(tr("Maszyna zdalna: %1\nPliki, dyski i kontenery pokazywane są z tej maszyny.")
+                                        .arg(m.site.address()));
+    }
+    int pos = 1; // za przyciskiem maszyny
+    for (const Drive &d : DriveManager::instance()->drives(m_machine)) {
         if (!d.showInBar())
             continue;
         auto *b = new QToolButton(this);
@@ -87,6 +148,12 @@ void DriveBar::rebuild()
 void DriveBar::setCurrentPath(const QString &path)
 {
     m_path = path;
+    const QString key = Remote::keyOf(path);
+    if (key != m_machine) {
+        m_machine = key;
+        rebuild();
+        return;
+    }
     updateChecked();
 }
 
@@ -112,10 +179,11 @@ void DriveBar::updateChecked()
 void DriveBar::fillMenu(QMenu *menu)
 {
     menu->clear();
+    Remote::Machine machine;
+    if (Remote::machine(m_machine, &machine))
+        menu->addSection(tr("Maszyna zdalna: %1").arg(machine.title()));
     bool separatorDone = false;
-    for (const Drive &d : DriveManager::instance()->drives()) {
-        if (d.mountPoint.contains(QLatin1String("/totaler-ssh/")))
-            continue; // nasze polaczenia SSH sa nizej, w sekcji "Polaczenia"
+    for (const Drive &d : DriveManager::instance()->drives(m_machine)) {
         if (!d.mounted && !separatorDone) {
             menu->addSection(tr("Niezamontowane"));
             separatorDone = true;
@@ -128,7 +196,7 @@ void DriveBar::fillMenu(QMenu *menu)
         connect(a, &QAction::triggered, this, [this, d]() { emit driveActivated(d); });
     }
     // --- Uruchomione kontenery Docker ---
-    const QList<Docker::Container> containers = DriveManager::instance()->containers();
+    const QList<Docker::Container> containers = DriveManager::instance()->containers(m_machine);
     if (!containers.isEmpty()) {
         menu->addSection(tr("Docker"));
         const QIcon dockerIcon = QIcon::fromTheme(QStringLiteral("docker"),
@@ -137,23 +205,31 @@ void DriveBar::fillMenu(QMenu *menu)
         for (const Docker::Container &c : containers) {
             QAction *a = menu->addAction(dockerIcon, QStringLiteral("%1   (%2)").arg(c.name, c.image));
             a->setToolTip(tr("%1\n%2\nID: %3").arg(c.image, c.status, c.id));
-            const QString path = Vfs::dockerPath(c.name, QStringLiteral("/"));
+            const QString path = Vfs::dockerPath(m_machine.isEmpty() ? c.name : m_machine + ':' + c.name,
+                                                 QStringLiteral("/"));
             connect(a, &QAction::triggered, this, [this, path]() { emit pathRequested(path); });
         }
     }
 
-    // --- Zapisane polaczenia SCP/SSH + hosty z ~/.ssh/config ---
+    // --- Maszyny: ten komputer, zapisane maszyny zdalne + hosty z ~/.ssh/config ---
     const QList<SshSite> sites = SshSite::loadSaved();
     const QStringList cfgHosts = SshSite::sshConfigHosts();
-    menu->addSection(tr("Połączenia"));
-    for (const SshSite &s : sites) {
-        const bool on = SshMount::isConnected(s);
+    menu->addSection(tr("Maszyny"));
+    if (!m_machine.isEmpty()) {
+        QAction *a = menu->addAction(QIcon::fromTheme(QStringLiteral("computer")), tr("Ten komputer"));
+        connect(a, &QAction::triggered, this, [this]() { emit pathRequested(QDir::homePath()); });
+    }
+    for (int si = 0; si < sites.size(); ++si) {
+        const SshSite &s = sites[si];
+        const bool on = Remote::isConnected(s);
         QString text = s.title();
         if (!s.name.isEmpty())
             text += QStringLiteral("   (%1)").arg(s.address());
-        QAction *a = menu->addAction(QIcon::fromTheme(on ? QStringLiteral("network-connect") : QStringLiteral("folder-remote")),
-                                     on ? text + tr("   \u2713") : text);
-        a->setToolTip(on ? tr("Połączony - kliknij, aby otworzyć") : tr("Kliknij, aby połączyć"));
+        QAction *a = menu->addAction(QIcon::fromTheme(on ? QStringLiteral("network-connect") : QStringLiteral("network-server")),
+                                     on ? text + QStringLiteral("   \u2713") : text);
+        a->setToolTip(on ? tr("Połączona - kliknij, aby otworzyć w tym panelu (prawy przycisk: usuń)")
+                         : tr("Kliknij, aby połączyć (prawy przycisk: usuń)"));
+        a->setProperty("siteIndex", si);
         connect(a, &QAction::triggered, this, [this, s]() { emit connectRequested(s); });
     }
     for (const QString &h : cfgHosts) {
@@ -168,13 +244,13 @@ void DriveBar::fillMenu(QMenu *menu)
                                      tr("%1   (ssh config)").arg(h));
         connect(a, &QAction::triggered, this, [this, s]() { emit connectRequested(s); });
     }
-    QAction *add = menu->addAction(QIcon::fromTheme(QStringLiteral("list-add")), tr("Dodaj medium..."));
+    QAction *add = menu->addAction(QIcon::fromTheme(QStringLiteral("list-add")), tr("Dodaj maszynę zdalną..."));
     QFont bold = add->font();
     bold.setBold(true);
     add->setFont(bold);
     connect(add, &QAction::triggered, this, &DriveBar::addMediumRequested);
     if (!sites.isEmpty())
-        menu->addAction(QIcon::fromTheme(QStringLiteral("configure")), tr("Zarządzaj połączeniami..."),
+        menu->addAction(QIcon::fromTheme(QStringLiteral("configure")), tr("Zarządzaj maszynami..."),
                         this, &DriveBar::manageConnectionsRequested);
     menu->addSeparator();
     QAction *r = menu->addAction(QIcon::fromTheme(QStringLiteral("view-refresh")), tr("Odśwież listę"));

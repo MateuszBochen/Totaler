@@ -82,6 +82,7 @@ private:
 
     QString m_path;
     bool m_remote = false;
+    bool m_network = false; // maszyna zdalna (sshfs) - bez czytania zawartosci plikow
     QVector<Entry> m_entries;
     QHash<QString, qint64> m_dirSizes; // nazwa katalogu -> rozmiar
     QSet<QString> m_pending;
