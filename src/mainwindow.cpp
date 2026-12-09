@@ -556,7 +556,12 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
         }
 
         if (!yesToAll && Vfs::exists(d)) {
-            const auto r = QMessageBox::question(this, title, tr("\"%1\" już istnieje. Nadpisać?").arg(d),
+            // Najpierw okno postepu, pytanie o nadpisanie nad nim (a nie odwrotnie)
+            if (!progress.isVisible()) {
+                progress.show();
+                QApplication::processEvents();
+            }
+            const auto r = QMessageBox::question(&progress, title, tr("\"%1\" już istnieje. Nadpisać?").arg(Remote::displayPath(d)),
                 QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::No | QMessageBox::Cancel,
                 QMessageBox::No);
             if (r == QMessageBox::Cancel)
