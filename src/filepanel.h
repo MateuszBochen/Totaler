@@ -78,6 +78,7 @@ private:
     DirModel *m_model;
     PanelView *m_view;
     DriveBar *m_driveBar;
+    QString m_where, m_wherePath; // tekst "wolne: ..." i katalog, dla ktorego go policzono
     QLineEdit *m_pathEdit;
     QLabel *m_status;
     QSplitter *m_split;

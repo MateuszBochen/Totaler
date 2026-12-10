@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHash>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -23,6 +24,7 @@
 #include <QProgressDialog>
 #include <QRandomGenerator>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <cstdio>
@@ -57,7 +59,7 @@ QProcessEnvironment quietEnv()
 
 QStringList siteArgs(const SshSite &site)
 {
-    QStringList a = {QStringLiteral("-o"), QStringLiteral("ControlPath=") + base() + QStringLiteral("/c-%C"),
+    QStringList a = {QStringLiteral("-o"), QStringLiteral("ControlPath=") + base() + QStringLiteral("/ctl=%C"),
                      QStringLiteral("-p"), QString::number(site.port)};
     if (!site.user.isEmpty())
         a << QStringLiteral("-l") << site.user;
@@ -134,7 +136,8 @@ bool masterAlive(const SshSite &site)
 
 // Synchroniczne uruchomienie; z oknem postepu UI zyje i mozna anulowac.
 bool runProcess(const QString &program, const QStringList &args, QByteArray *out, QString *error,
-                QProgressDialog *progress, int timeoutMs)
+                QProgressDialog *progress, int timeoutMs,
+                std::function<void(const QByteArray &partialOut)> onCancel = {})
 {
     QProcess p;
     p.setProcessEnvironment(quietEnv());
@@ -153,6 +156,8 @@ bool runProcess(const QString &program, const QStringList &args, QByteArray *out
         if (progress) {
             QApplication::processEvents();
             if (progress->wasCanceled()) {
+                if (onCancel)
+                    onCancel(p.readAllStandardOutput());
                 p.kill();
                 p.waitForFinished(2000);
                 if (error)
@@ -178,11 +183,43 @@ bool runProcess(const QString &program, const QStringList &args, QByteArray *out
     return ok;
 }
 
+static const QByteArray kPidTag = "__totaler_pid=";
+
 bool runSite(const SshSite &site, const QString &command, QByteArray *out, QString *error,
              QProgressDialog *progress, int timeoutMs)
 {
-    return runProcess(QStringLiteral("ssh"), clientArgs(site, false) + QStringList{command}, out, error, progress,
-                      timeoutMs);
+    if (!progress)
+        return runProcess(QStringLiteral("ssh"), clientArgs(site, false) + QStringList{command}, out, error, nullptr,
+                          timeoutMs);
+    // Z oknem postepu (cp, mv, docker cp): zabicie lokalnego ssh nie zatrzymuje polecenia na
+    // maszynie (bez terminala nie dostaje SIGHUP). Polecenie podaje swoj PID, a przy
+    // "Anuluj" zabijamy je na maszynie osobnym poleceniem.
+    QByteArray raw;
+    const bool ok = runProcess(QStringLiteral("ssh"),
+                               clientArgs(site, false)
+                                   + QStringList{QStringLiteral("echo %1$$; exec %2").arg(QLatin1String(kPidTag), command)},
+                               &raw, error, progress, timeoutMs, [site](const QByteArray &partial) {
+        const int i = partial.indexOf(kPidTag);
+        if (i < 0)
+            return;
+        const QByteArray pid = partial.mid(i + kPidTag.size()).split('\n').value(0).trimmed();
+        bool num = false;
+        pid.toLongLong(&num);
+        if (!num)
+            return;
+        // TERM dla polecenia i jego dzieci (np. docker cp -> nic, cp -> nic; sh -c -> potomkowie)
+        runProcess(QStringLiteral("ssh"),
+                   clientArgs(site, false)
+                       + QStringList{QStringLiteral("pkill -TERM -P %1 2>/dev/null; kill -TERM %1 2>/dev/null; true")
+                                         .arg(QString::fromLatin1(pid))},
+                   nullptr, nullptr, nullptr, 10000);
+    });
+    if (out) {
+        const int i = raw.indexOf(kPidTag);
+        const int nl = i < 0 ? -1 : raw.indexOf('\n', i);
+        *out = nl < 0 ? raw : raw.left(i) + raw.mid(nl + 1);
+    }
+    return ok;
 }
 
 bool isAuthError(const QString &err)
@@ -233,10 +270,58 @@ bool askPassword(QWidget *parent, const SshSite &site, QString *user, QString *p
 }
 
 // Polaczenie glowne (ControlMaster) w tle. password == nullptr: tylko klucz.
-void startMaster(const SshSite &site, const QString *password, std::function<void(bool ok, const QString &err)> done)
+// Odpowiedz na pytanie ssh (haslo, haslo klucza): ok=false - uzytkownik anulowal / brak odpowiedzi.
+using Responder = std::function<QByteArray(const QString &prompt, bool *ok)>;
+
+// Lokalny serwer dla pomocnika "totaler --askpass": haslo nie trafia do zmiennych
+// srodowiskowych ani na dysk, a pytania ssh pokazuja sie jako okienka Totalera.
+QLocalServer *askpassServer(QProcessEnvironment *env, Responder responder)
+{
+    const QString token = QString::number(QRandomGenerator::global()->generate64(), 16)
+                          + QString::number(QRandomGenerator::global()->generate64(), 16);
+    auto *server = new QLocalServer(qApp);
+    server->setSocketOptions(QLocalServer::UserAccessOption);
+    server->listen(QStringLiteral("totaler-askpass-%1-%2").arg(QCoreApplication::applicationPid()).arg(token.left(8)));
+    QObject::connect(server, &QLocalServer::newConnection, server, [server, token, responder]() {
+        while (QLocalSocket *c = server->nextPendingConnection()) {
+            QObject::connect(c, &QLocalSocket::disconnected, c, &QObject::deleteLater);
+            QObject::connect(c, &QLocalSocket::readyRead, c, [c, token, responder]() {
+                if (c->property("busy").toBool())
+                    return;
+                const QByteArray all = c->peek(65536);
+                if (all.count('\n') < 2)
+                    return; // czekaj na token i pytanie
+                c->setProperty("busy", true);
+                const QByteArray got = c->readLine().trimmed();
+                const QString prompt = QString::fromUtf8(QByteArray::fromBase64(c->readLine().trimmed()));
+                QPointer<QLocalSocket> guard(c);
+                bool ok = false;
+                QByteArray answer;
+                if (got == token.toLatin1())
+                    answer = responder(prompt, &ok); // moze pokazac okienko
+                if (!guard)
+                    return;
+                c->write(ok ? '+' + answer + '\n' : QByteArray("-\n"));
+                c->flush();
+                c->disconnectFromServer();
+            });
+        }
+    });
+    env->insert(QStringLiteral("SSH_ASKPASS"), QCoreApplication::applicationFilePath());
+    env->insert(QStringLiteral("SSH_ASKPASS_REQUIRE"), QStringLiteral("force"));
+    env->insert(QStringLiteral("TOTALER_ASKPASS_SERVER"), server->fullServerName());
+    env->insert(QStringLiteral("TOTALER_ASKPASS_TOKEN"), token);
+    return server;
+}
+
+// Polaczenie glowne (ControlMaster) w tle.
+// password == nullptr: logowanie kluczem; o haslo do klucza (passphrase) pyta okienko Totalera.
+// done: cancelled = uzytkownik anulowal pytanie o haslo klucza.
+void startMaster(const SshSite &site, QPointer<QWidget> parent, const QString *password,
+                 std::function<void(bool ok, const QString &err, bool cancelled)> done)
 {
     QDir().mkpath(base());
-    const QString errFile = base() + QStringLiteral("/err-%1-%2.log")
+    const QString errFile = base() + QStringLiteral("/log=%1-%2")
                                          .arg(QCoreApplication::applicationPid())
                                          .arg(QRandomGenerator::global()->generate());
     QStringList args = siteArgs(site);
@@ -246,48 +331,42 @@ void startMaster(const SshSite &site, const QString *password, std::function<voi
          << QStringLiteral("-o") << QStringLiteral("ServerAliveCountMax=3")
          << QStringLiteral("-o") << QStringLiteral("ConnectTimeout=10")
          << QStringLiteral("-o") << QStringLiteral("StrictHostKeyChecking=accept-new")
+         << QStringLiteral("-o") << QStringLiteral("BatchMode=no")
          << QStringLiteral("-E") << errFile;
     QProcessEnvironment env = quietEnv();
+    auto cancelled = std::make_shared<bool>(false);
     QLocalServer *server = nullptr;
     if (password) {
-        // Haslo przekazuje pomocnik "totaler --askpass" przez lokalne gniazdo - nie trafia
-        // do zmiennych srodowiskowych ani na dysk. Podawane tylko raz (zle haslo = blad).
-        const QString token = QString::number(QRandomGenerator::global()->generate64(), 16)
-                              + QString::number(QRandomGenerator::global()->generate64(), 16);
-        server = new QLocalServer(qApp);
-        server->setSocketOptions(QLocalServer::UserAccessOption);
-        const QString name = QStringLiteral("totaler-askpass-%1-%2").arg(QCoreApplication::applicationPid()).arg(token.left(8));
-        server->listen(name);
+        // Haslo podawane tylko raz (zle haslo = blad, bez kolejnych pytan)
         auto served = std::make_shared<bool>(false);
         const QByteArray pw = password->toUtf8();
-        QObject::connect(server, &QLocalServer::newConnection, server, [server, token, served, pw]() {
-            while (QLocalSocket *c = server->nextPendingConnection()) {
-                QObject::connect(c, &QLocalSocket::readyRead, c, [c, token, served, pw]() {
-                    if (!c->canReadLine())
-                        return;
-                    const QByteArray got = c->readLine().trimmed();
-                    if (got == token.toLatin1() && !*served) {
-                        *served = true;
-                        c->write(pw + '\n');
-                    } else {
-                        c->write("\n");
-                    }
-                    c->flush();
-                    c->disconnectFromServer();
-                });
-                QObject::connect(c, &QLocalSocket::disconnected, c, &QObject::deleteLater);
-            }
+        server = askpassServer(&env, [served, pw](const QString &, bool *ok) {
+            *ok = !*served;
+            *served = true;
+            return *ok ? pw : QByteArray();
         });
-        env.insert(QStringLiteral("SSH_ASKPASS"), QCoreApplication::applicationFilePath());
-        env.insert(QStringLiteral("SSH_ASKPASS_REQUIRE"), QStringLiteral("force"));
-        env.insert(QStringLiteral("TOTALER_ASKPASS_SERVER"), server->fullServerName());
-        env.insert(QStringLiteral("TOTALER_ASKPASS_TOKEN"), token);
-        args << QStringLiteral("-o") << QStringLiteral("BatchMode=no")
-             << QStringLiteral("-o") << QStringLiteral("PubkeyAuthentication=no")
+        args << QStringLiteral("-o") << QStringLiteral("PubkeyAuthentication=no")
              << QStringLiteral("-o") << QStringLiteral("NumberOfPasswordPrompts=1")
              << QStringLiteral("-o") << QStringLiteral("PreferredAuthentications=keyboard-interactive,password");
     } else {
-        args << QStringLiteral("-o") << QStringLiteral("BatchMode=yes");
+        // Klucze (takze z haslem spoza ssh-agenta); o haslo do konta pytamy osobno, potem
+        auto asked = std::make_shared<int>(0);
+        const QString title = site.title();
+        server = askpassServer(&env, [parent, cancelled, asked, title](const QString &prompt, bool *ok) {
+            *ok = false;
+            if (*cancelled || !parent || ++*asked > 6)
+                return QByteArray();
+            QApplication::restoreOverrideCursor();
+            const QString text = QInputDialog::getText(parent, QObject::tr("Logowanie SSH - %1").arg(title),
+                                                       prompt.trimmed().isEmpty() ? QObject::tr("Hasło klucza:") : prompt.trimmed(),
+                                                       QLineEdit::Password, QString(), ok);
+            QApplication::setOverrideCursor(Qt::BusyCursor);
+            if (!*ok)
+                *cancelled = true; // Anuluj = koniec laczenia, bez dalszych pytan
+            return text.toUtf8();
+        });
+        args << QStringLiteral("-o") << QStringLiteral("PasswordAuthentication=no")
+             << QStringLiteral("-o") << QStringLiteral("KbdInteractiveAuthentication=no");
     }
     args << QStringLiteral("-N") << QStringLiteral("-f") << site.host;
 
@@ -296,7 +375,7 @@ void startMaster(const SshSite &site, const QString *password, std::function<voi
     p->setStandardInputFile(QProcess::nullDevice());
     p->setStandardOutputFile(QProcess::nullDevice());
     p->setStandardErrorFile(QProcess::nullDevice());
-    auto finish = [p, server, errFile, done](bool ok, const QString &fallback) {
+    auto finish = [p, server, errFile, done, cancelled](bool ok, const QString &fallback) {
         QFile f(errFile);
         QString err;
         if (f.open(QIODevice::ReadOnly))
@@ -306,7 +385,7 @@ void startMaster(const SshSite &site, const QString *password, std::function<voi
         if (server)
             server->deleteLater();
         p->deleteLater();
-        done(ok, ok ? QString() : (err.isEmpty() ? fallback : err));
+        done(ok, ok ? QString() : (err.isEmpty() ? fallback : err), !ok && *cancelled);
     };
     QObject::connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), qApp,
                      [finish](int code, QProcess::ExitStatus st) {
@@ -323,7 +402,7 @@ void mountRoot(const SshSite &site, const QString &key, std::function<void(bool 
 {
     const QString mp = mountDir(key);
     QDir().mkpath(mp);
-    const QString sshCmd = QStringLiteral("ssh -o ControlPath=%1/c-%C -o ControlMaster=no -o BatchMode=yes").arg(base());
+    const QString sshCmd = QStringLiteral("ssh -o ControlPath=%1/ctl=%C -o ControlMaster=no -o BatchMode=yes").arg(base());
     QStringList args = {(site.user.isEmpty() ? QString() : site.user + '@') + site.host + QStringLiteral(":/"), mp,
                         QStringLiteral("-p"), QString::number(site.port),
                         QStringLiteral("-o"), QStringLiteral("ssh_command=") + sshCmd,
@@ -372,7 +451,7 @@ void passwordLoop(SshSite site, QPointer<QWidget> parent, const QString &reason,
     }
     site.user = user;
     QApplication::setOverrideCursor(Qt::BusyCursor);
-    startMaster(site, &password, [site, parent, cb](bool ok, const QString &err) {
+    startMaster(site, parent, &password, [site, parent, cb](bool ok, const QString &err, bool) {
         if (ok) {
             finishConnect(site, cb);
             return;
@@ -414,7 +493,8 @@ QString keyOf(const QString &path)
         return QString();
     const QString rest = path.mid(b.size());
     const QString key = rest.section('/', 0, 0);
-    if (key.isEmpty() || key.endsWith(QLatin1String(".json")) || key.startsWith(QLatin1String("c-")))
+    // Klucz maszyny (SshSite::mountDirName) ma tylko [A-Za-z0-9@._-]; gniazda i logi ssh maja w nazwie '='
+    if (key.isEmpty() || key.endsWith(QLatin1String(".json")) || key.contains('='))
         return QString();
     return key;
 }
@@ -477,6 +557,17 @@ QString fromInput(const QString &text, const QString &currentPath)
 {
     const QString key = keyOf(currentPath);
     QString t = text.trimmed();
+    // Sciezka na tym komputerze niezaleznie od maszyny panelu: "local:/x", "lokalnie:~/x", "file:///x"
+    if (t.startsWith(QLatin1String("file://")))
+        return QUrl(t).toLocalFile();
+    for (const QLatin1String prefix : {QLatin1String("local:"), QLatin1String("lokalnie:")}) {
+        if (t.startsWith(prefix, Qt::CaseInsensitive)) {
+            const QString rest = t.mid(prefix.size());
+            if (rest.startsWith('~'))
+                return QDir::cleanPath(QDir::homePath() + rest.mid(1));
+            return rest.isEmpty() ? QDir::homePath() : QDir::cleanPath(QStringLiteral("/") + rest);
+        }
+    }
     if (t.startsWith(QLatin1String("docker://"))) {
         QString container, inner;
         if (!key.isEmpty() && Vfs::parseDocker(t, &container, &inner) && !container.contains(':'))
@@ -493,12 +584,13 @@ QString fromInput(const QString &text, const QString &currentPath)
                 return localPath(m.key, t.mid(colon + 1));
         }
     }
-    if (key.isEmpty() || Vfs::isDocker(currentPath)) {
+    // Na tym komputerze (takze w jego kontenerach) "/x" to sciezka lokalna
+    if (key.isEmpty()) {
         if (t.startsWith('~'))
             return QDir::cleanPath(QDir::homePath() + t.mid(1));
         return t;
     }
-    // Na maszynie zdalnej: "/x" i "~/x" oznaczaja sciezki na tej maszynie
+    // Na maszynie zdalnej i w jej kontenerach: "/x" i "~/x" oznaczaja sciezki na tej maszynie
     if (t.startsWith('~')) {
         Machine m;
         const QString home = machine(key, &m) && !m.home.isEmpty() ? m.home : QStringLiteral("/");
@@ -577,13 +669,20 @@ void connect(const SshSite &site, QWidget *parent, Callback cb)
         finishConnect(site, cb);
         return;
     }
-    startMaster(site, nullptr, [site, guard, cb](bool ok, const QString &err) {
+    startMaster(site, guard, nullptr, [site, guard, cb](bool ok, const QString &err, bool cancelled) {
         if (ok) {
             finishConnect(site, cb);
             return;
         }
         QApplication::restoreOverrideCursor();
-        if (isAuthError(err))
+        if (cancelled) {
+            cb(QString(), QString()); // anulowane pytanie o haslo klucza
+            return;
+        }
+        if (isAuthError(err) && err.contains(QLatin1String("(publickey)")))
+            cb(QString(), QObject::tr("Serwer przyjmuje tylko logowanie kluczem, a żaden z Twoich kluczy "
+                                      "nie został przyjęty (sprawdź ~/.ssh i ssh-agent).\n\n%1").arg(err));
+        else if (isAuthError(err))
             passwordLoop(site, guard, QObject::tr("Logowanie kluczem nie powiodło się - podaj hasło."), cb);
         else
             cb(QString(), friendlyError(err));
@@ -719,7 +818,9 @@ qint64 diskUsage(const QString &path)
     QByteArray out;
     const QString q = shellQuote(remotePath(path));
     // GNU du: bajty; busybox: kilobajty
-    if (!run(keyOf(path), QStringLiteral("du -sb -- %1 2>/dev/null || echo K$(du -sk -- %1 | cut -f1)").arg(q),
+    if (!run(keyOf(path), QStringLiteral("s=$(du -sb -- %1 2>/dev/null | cut -f1); "
+                                                    "if [ -n \"$s\" ]; then echo \"$s\"; "
+                                                    "else echo K$(du -sk -- %1 2>/dev/null | cut -f1); fi").arg(q),
              &out, nullptr, nullptr, 0))
         return -1;
     const QByteArray v = out.trimmed().split('\t').value(0).trimmed();
@@ -751,18 +852,22 @@ int askpassMain(int argc, char *argv[])
     const QByteArray token = qgetenv("TOTALER_ASKPASS_TOKEN");
     if (server.isEmpty() || token.isEmpty())
         return 1;
+    const QByteArray prompt = argc > 1 ? QByteArray(argv[1]) : QByteArray();
     QLocalSocket s;
     s.connectToServer(server);
     if (!s.waitForConnected(5000))
         return 1;
-    s.write(token + '\n');
+    s.write(token + '\n' + prompt.toBase64() + '\n');
     s.flush();
+    // Odpowiedz moze chwile potrwac - uzytkownik wpisuje haslo w okienku Totalera
     QByteArray reply;
-    while (!reply.contains('\n') && s.waitForReadyRead(10000))
+    while (!reply.contains('\n') && s.state() == QLocalSocket::ConnectedState && s.waitForReadyRead(15 * 60 * 1000))
         reply += s.readAll();
+    reply += s.readAll();
     reply = reply.left(reply.indexOf('\n'));
-    if (reply.isEmpty())
-        return 1; // haslo juz podane (bledne) - nie pytaj drugi raz
+    if (!reply.startsWith('+'))
+        return 1; // anulowane albo haslo juz bylo podane (bledne) - nie pytaj drugi raz
+    reply = reply.mid(1);
     fwrite(reply.constData(), 1, size_t(reply.size()), stdout);
     fputc('\n', stdout);
     return 0;

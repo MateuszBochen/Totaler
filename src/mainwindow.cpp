@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "remote.h"
+#include "searchdialog.h"
 #include "filemanager1.h"
 #include "appfinder.h"
 #include "docker.h"
@@ -78,10 +79,12 @@ static QString uniqueCopyNameAny(const QString &path)
 }
 
 // Sciezka wpisana przez uzytkownika: bezwzgledna, docker:// albo wzgledna do katalogu panelu
-// Na maszynie zdalnej "/x" i "~/x" oznaczaja sciezki na niej; "serwer:/x" - na wskazanej maszynie.
-static QString resolvePath(const QString &base, const QString &input)
+// Cel kopiowania wpisany przez uzytkownika. Pole startuje ze sciezka drugiego panelu, wiec
+// "/x" i "~/x" oznaczaja sciezki na maszynie drugiego panelu (targetCtx); "serwer:/x" - na
+// wskazanej maszynie; nazwa bez "/" na poczatku - wzgledem katalogu zrodlowego (base).
+static QString resolvePath(const QString &base, const QString &targetCtx, const QString &input)
 {
-    const QString t = Remote::fromInput(input, base);
+    const QString t = Remote::fromInput(input, targetCtx);
     if (Vfs::isDocker(t) || t.startsWith('/'))
         return Vfs::clean(t);
     return Vfs::clean(Vfs::join(base, t));
@@ -140,10 +143,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_aSettings = addCommand(tr("Ustawienia..."), {QKeySequence(Qt::CTRL + Qt::Key_Comma)}, &MainWindow::showSettings, QStringLiteral("configure"));
     addCommand(tr("Zamień panele"), {QKeySequence(Qt::CTRL + Qt::Key_U)}, &MainWindow::swapPanels);
     addCommand(tr("Ten sam katalog w drugim panelu"), {QKeySequence(Qt::ALT + Qt::Key_Equal)}, &MainWindow::sameDir);
-    QAction *aSsh = new QAction(this);
-    aSsh->setShortcut(QKeySequence(Qt::CTRL + Qt::Key_F)); // jak "FTP connect" w TC
-    addAction(aSsh);
-    connect(aSsh, &QAction::triggered, this, [this]() { active()->showDriveMenu(); });
+    m_aSearch = addCommand(tr("Szukaj plików..."), {QKeySequence(Qt::CTRL + Qt::Key_F), QKeySequence(Qt::ALT + Qt::Key_F7)},
+                           &MainWindow::showSearch, QStringLiteral("edit-find"));
     QAction *aDrivesL = new QAction(this);
     aDrivesL->setShortcut(QKeySequence(Qt::ALT + Qt::Key_F1));
     addAction(aDrivesL);
@@ -511,11 +512,14 @@ void MainWindow::transfer(bool move)
     const QString what = src.size() == 1 ? QStringLiteral("\"%1\"").arg(Vfs::fileName(src.first()))
                                          : tr("%1 elementów").arg(src.size());
     bool ok = false;
+    const QString shown = Remote::displayPath(other()->currentPath()); // "serwer:/x" zamiast /run/user/...
     const QString target = QInputDialog::getText(this, title, tr("%1 %2 do:").arg(title, what),
-                                                 QLineEdit::Normal, other()->currentPath(), &ok);
-    if (!ok || target.trimmed().isEmpty())
+                                                 QLineEdit::Normal, shown, &ok).trimmed();
+    if (!ok || target.isEmpty())
         return;
-    doTransfer(src, resolvePath(active()->currentPath(), target.trimmed()), move, title);
+    const QString dest = target == shown ? other()->currentPath()
+                                         : resolvePath(active()->currentPath(), other()->currentPath(), target);
+    doTransfer(src, dest, move, title);
 }
 
 void MainWindow::doTransfer(const QStringList &src, const QString &target, bool move, const QString &title)
@@ -862,6 +866,28 @@ void MainWindow::copyPathToClipboard()
 // Inne
 // ---------------------------------------------------------------------------
 
+void MainWindow::showSearch()
+{
+    // Jedno okno wyszukiwania na okno programu; ponowne Ctrl+F je podnosi
+    if (m_search) {
+        m_search->setStartDir(active()->currentPath());
+        m_search->show();
+        m_search->raise();
+        m_search->activateWindow();
+        return;
+    }
+    m_search = new SearchDialog(active()->currentPath(), m_settings.showHidden, this);
+    connect(m_search, &SearchDialog::goToRequested, this, [this](const QString &path) {
+        FilePanel *p = active();
+        if (!p->setPath(Vfs::parentOf(path), Vfs::fileName(path)))
+            return;
+        setActivePanel(p);
+        p->focusView();
+        activateWindow();
+    });
+    m_search->show();
+}
+
 void MainWindow::openEmbeddedTerminal()
 {
     active()->openTerminal();
@@ -1074,6 +1100,19 @@ void MainWindow::connectSite(FilePanel *panel, const SshSite &site)
         }
         if (key.isEmpty())
             return; // anulowano
+        // Uzytkownik wpisany w oknie hasla - zapamietaj go w zapisanej maszynie,
+        // inaczej lista pokazywalaby ja jako niepolaczona i kolejne klikniecie pytaloby o haslo
+        Remote::Machine m;
+        if (Remote::machine(key, &m) && m.site.user != site.user) {
+            for (const SshSite &saved : SshSite::loadSaved()) {
+                if (saved.sameServer(site) && saved.user == site.user && saved.name == site.name) {
+                    SshSite updated = saved;
+                    updated.user = m.site.user;
+                    SshSite::addOrUpdate(updated, &saved);
+                    break;
+                }
+            }
+        }
         DriveManager::instance()->refresh();
         if (target) {
             // Panel "przechodzi" na maszyne: katalog startowy albo domowy na niej

@@ -13,9 +13,11 @@ One window, a single application instance, everything reachable from the keyboar
 - **Drives:**
   - USB sticks and disks appear right away in the bar above each panel;
   - mounting and ejecting work without root (udisks);
-  - **Ctrl+F** opens the drive list.
+  - **Alt+F1 / Alt+F2** open the drive list of the left / right panel.
 - **Remote machines (SSH), per panel.** One panel can be on this computer and the other on a server, or both on different servers. A panel on a remote machine behaves as if Totaler ran there: its drive bar shows that machine's disks, the **Dyski** menu lists that machine's Docker containers, `/` and `~` mean the remote root and home, and F9 opens a shell on the remote machine in the panel's directory. Copying and moving work in every direction: local ↔ remote, between two machines, and into or out of containers on a remote machine. Operations inside one machine (copy, move, delete, directory size) run there over SSH, so the data never passes through your computer.
-  - **Login:** your SSH key first (`~/.ssh`, ssh-agent, `~/.ssh/config`). If the server refuses it, Totaler asks for a user name and password once. Passwords are never saved.
+  - **Login:** your SSH key first (`~/.ssh`, ssh-agent, `~/.ssh/config`). Totaler asks for the passphrase of a protected key that isn't in ssh-agent. If the server refuses the key, Totaler asks for a user name and password once. Passwords are never saved.
+  - **Paths:** in a remote panel, `/x` and `~/x` are paths on that machine. To reach this computer from there, type `local:/path` (or `file:///path`); `name:/path` opens a path on another connected machine.
+  - **Cancel:** cancelling a copy or move done on the remote machine also stops the command there.
   - **One connection per machine:** an SSH ControlMaster. Files go through sshfs over that same connection, so you only log in once.
   - **Lost connection:** if the session expires or the network drops, Totaler shows one message with a **reconnect** option. Cancel really cancels, with no repeated password prompts.
   - **Saved machines:** add them with the **+** button or **Dyski → Dodaj maszynę zdalną...**. Hosts from `~/.ssh/config` also appear in the **Dyski** menu. Disconnect from the machine button at the left of the drive bar.
@@ -119,7 +121,7 @@ Some applications, such as "Show in folder" in Chrome and Firefox, don't use the
 
 | Key | Action |
 |---|---|
-| Ctrl+F | drive list of the active panel |
+| Ctrl+F, Alt+F7 | search files: name or mask (`*.txt; report`), optional text inside files, subdirectories on by default; works locally, on remote machines and in containers |
 | Alt+F1 / Alt+F2 | drive list of the left / right panel |
 | Ctrl+R | refresh |
 | Ctrl+H | show / hide hidden files |

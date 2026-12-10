@@ -150,6 +150,10 @@ bool FilePanel::setPath(const QString &path, const QString &select)
     }
     m_pathEdit->setText(Remote::displayPath(m_model->path()));
     m_driveBar->setCurrentPath(m_model->path());
+    m_pathEdit->setToolTip(Remote::keyOf(m_model->path()).isEmpty()
+        ? QString()
+        : tr("Ścieżki zaczynające się od / i ~ są na maszynie zdalnej.\n"
+             "Na tym komputerze: local:/ścieżka (albo file:///ścieżka)."));
     const int row = select.isEmpty() ? 0 : m_model->rowOf(select);
     setCursor(row < 0 ? 0 : row);
     updateStatus();
@@ -158,6 +162,7 @@ bool FilePanel::setPath(const QString &path, const QString &select)
 
 void FilePanel::refresh()
 {
+    m_wherePath.clear(); // po zmianach (kopiowanie, usuwanie) przelicz wolne miejsce
     // Zachowaj kursor i zaznaczenie po nazwach, przeladuj, odtworz.
     const int oldRow = m_view->currentIndex().row();
     const QString curName = m_model->fileName(oldRow);
@@ -369,22 +374,27 @@ void FilePanel::updateStatus()
         size += m_model->fileSize(i.row());
     }
     QLocale loc;
-    QString where;
-    QString container;
-    Remote::Machine machine;
-    const bool remote = Remote::machine(Remote::keyOf(currentPath()), &machine);
-    if (Vfs::parseDocker(currentPath(), &container, nullptr)) {
-        const int colon = container.indexOf(':');
-        where = tr("kontener Docker: %1").arg(colon > 0 ? container.mid(colon + 1) : container);
-        if (remote)
-            where += tr(" na %1").arg(machine.title());
-    } else if (remote) {
-        const QStorageInfo st(currentPath()); // sshfs podaje miejsce na dysku maszyny zdalnej
-        where = tr("%1   |   wolne: %2").arg(machine.title(), loc.formattedDataSize(st.bytesAvailable()));
-    } else {
-        const QStorageInfo st(currentPath());
-        where = tr("wolne: %1").arg(loc.formattedDataSize(st.bytesAvailable()));
+    // Miejsce na dysku liczone raz na katalog (i przy odswiezeniu) - na maszynie zdalnej
+    // kazde zapytanie to podroz przez siec, a status zmienia sie przy kazdym ruchu kursora.
+    if (m_wherePath != currentPath()) {
+        m_wherePath = currentPath();
+        QString container;
+        Remote::Machine machine;
+        const bool remote = Remote::machine(Remote::keyOf(currentPath()), &machine);
+        if (Vfs::parseDocker(currentPath(), &container, nullptr)) {
+            const int colon = container.lastIndexOf(':');
+            m_where = tr("kontener Docker: %1").arg(colon > 0 ? container.mid(colon + 1) : container);
+            if (remote)
+                m_where += tr(" na %1").arg(machine.title());
+        } else if (remote) {
+            const QStorageInfo st(currentPath()); // sshfs podaje miejsce na dysku maszyny zdalnej
+            m_where = tr("%1   |   wolne: %2").arg(machine.title(), loc.formattedDataSize(st.bytesAvailable()));
+        } else {
+            const QStorageInfo st(currentPath());
+            m_where = tr("wolne: %1").arg(loc.formattedDataSize(st.bytesAvailable()));
+        }
     }
+    const QString where = m_where;
     QString text = tr("Zaznaczono %1 z %2 (%3)   |   %4")
                        .arg(count)
                        .arg(m_model->fileCount())

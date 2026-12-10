@@ -27,7 +27,7 @@ DriveBar::DriveBar(QWidget *parent)
     m_more->setPopupMode(QToolButton::InstantPopup);
     m_more->setAutoRaise(true);
     m_more->setFocusPolicy(Qt::NoFocus);
-    m_more->setToolTip(tr("Dyski, kontenery i maszyny zdalne (Ctrl+F, Alt+F1 / Alt+F2)"));
+    m_more->setToolTip(tr("Dyski, kontenery i maszyny zdalne (Alt+F1 / Alt+F2)"));
     auto *menu = new QMenu(m_more);
     connect(menu, &QMenu::aboutToShow, this, [this, menu]() { fillMenu(menu); });
     // Prawy przycisk na zapisanej maszynie zdalnej: Usun

@@ -4,11 +4,13 @@
 #include "settingsdialog.h"
 #include "sshconnect.h"
 
+#include <QPointer>
 #include <QSet>
 #include <QKeySequence>
 #include <QMainWindow>
 
 class FilePanel;
+class SearchDialog;
 class QSplitter;
 class QAction;
 class QMenu;
@@ -60,6 +62,7 @@ private:
     void copyPathToClipboard();
 
     void openTerminal();          // osobne okno
+    void showSearch();            // Ctrl+F
     void openEmbeddedTerminal();  // pod lista plikow
     void toggleTerminal();
     void switchTerminalFocus();
@@ -87,7 +90,8 @@ private:
     QAction *m_hiddenAction;
 
     QAction *m_aRename, *m_aCopy, *m_aMove, *m_aMkdir, *m_aMkfile, *m_aTrash, *m_aDelete;
-    QAction *m_aClipCopy, *m_aClipCut, *m_aPaste, *m_aCopyPath, *m_aTerminal, *m_aTerminalExt, *m_aProps, *m_aRefresh, *m_aSettings;
+    QAction *m_aClipCopy, *m_aClipCut, *m_aPaste, *m_aCopyPath, *m_aTerminal, *m_aTerminalExt, *m_aProps, *m_aRefresh, *m_aSettings, *m_aSearch;
     AppSettings m_settings;
-    QSet<QString> m_lostPrompt; // maszyny, o ktorych zerwanie wlasnie pytamy
+    QSet<QString> m_lostPrompt;
+    QPointer<SearchDialog> m_search; // maszyny, o ktorych zerwanie wlasnie pytamy
 };

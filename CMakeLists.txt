@@ -33,6 +33,7 @@ add_executable(totaler
     src/settingsdialog.cpp
     src/sshconnect.cpp
     src/remote.cpp
+    src/searchdialog.cpp
     src/docker.cpp
     src/terminalwidget.cpp
     src/filemanager1.cpp
