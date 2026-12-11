@@ -3,9 +3,10 @@
 #include "searchdialog.h"
 #include "filemanager1.h"
 #include "appfinder.h"
-#include "docker.h"
 #include "filepanel.h"
-#include "fileops.h"
+#include "vfs/progress.h"
+#include "vfs/transfer.h"
+#include "vfs/vfs.h"
 #include "settingsdialog.h"
 #include "sshconnect.h"
 
@@ -51,33 +52,6 @@ bool g_restartRequested = false;
 
 static const char *kPathsMime = "application/x-totaler-paths";
 
-// Usuwanie trwale - lokalnie albo w kontenerze
-static bool removeAny(const QString &path, QString *error)
-{
-    if (Vfs::isDocker(path))
-        return Docker::remove(path, error);
-    if (Remote::isRemote(path))
-        return Remote::remove(path, error); // rm na maszynie - szybciej niz przez sshfs
-    return FileOps::removePath(path);
-}
-
-// "plik (kopia).txt" - wolna nazwa przy kopiowaniu w tym samym katalogu
-static QString uniqueCopyNameAny(const QString &path)
-{
-    if (!Vfs::isDocker(path))
-        return FileOps::uniqueCopyName(path);
-    const QString dir = Vfs::parentOf(path);
-    const QString name = Vfs::fileName(path);
-    const int dot = name.lastIndexOf('.');
-    const QString ext = dot > 0 ? name.mid(dot) : QString();
-    const QString base = name.left(name.size() - ext.size());
-    for (int n = 1;; ++n) {
-        const QString c = Vfs::join(dir, base + (n == 1 ? QStringLiteral(" (kopia)") : QStringLiteral(" (kopia %1)").arg(n)) + ext);
-        if (!Vfs::exists(c))
-            return c;
-    }
-}
-
 // Sciezka wpisana przez uzytkownika: bezwzgledna, docker:// albo wzgledna do katalogu panelu
 // Cel kopiowania wpisany przez uzytkownika. Pole startuje ze sciezka drugiego panelu, wiec
 // "/x" i "~/x" oznaczaja sciezki na maszynie drugiego panelu (targetCtx); "serwer:/x" - na
@@ -85,7 +59,7 @@ static QString uniqueCopyNameAny(const QString &path)
 static QString resolvePath(const QString &base, const QString &targetCtx, const QString &input)
 {
     const QString t = Remote::fromInput(input, targetCtx);
-    if (Vfs::isDocker(t) || t.startsWith('/'))
+    if (t.startsWith(QLatin1Char('/')) || !Vfs::fsFor(t)->isMounted()) // bezwzgledna albo docker://...
         return Vfs::clean(t);
     return Vfs::clean(Vfs::join(base, t));
 }
@@ -467,16 +441,17 @@ QStringList MainWindow::localCopies(const QStringList &files)
 {
     QStringList out;
     for (const QString &f : files) {
-        if (!Vfs::isDocker(f)) {
+        const Vfs::FsPtr fs = Vfs::fsFor(f);
+        if (fs->isMounted()) {
             out << f;
             continue;
         }
         QString err;
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const QString local = Docker::fetchToTemp(f, &err);
+        const QString local = fs->localFile(f, &err);
         QApplication::restoreOverrideCursor();
         if (local.isEmpty()) {
-            QMessageBox::warning(this, tr("Docker"), tr("Nie udało się pobrać %1:\n%2").arg(f, err));
+            QMessageBox::warning(this, tr("Otwórz"), tr("Nie udało się pobrać %1:\n%2").arg(fs->displayPath(f), err));
             return {};
         }
         out << local;
@@ -512,7 +487,7 @@ void MainWindow::transfer(bool move)
     const QString what = src.size() == 1 ? QStringLiteral("\"%1\"").arg(Vfs::fileName(src.first()))
                                          : tr("%1 elementów").arg(src.size());
     bool ok = false;
-    const QString shown = Remote::displayPath(other()->currentPath()); // "serwer:/x" zamiast /run/user/...
+    const QString shown = Vfs::displayPath(other()->currentPath()); // "serwer:/x" zamiast /run/user/...
     const QString target = QInputDialog::getText(this, title, tr("%1 %2 do:").arg(title, what),
                                                  QLineEdit::Normal, shown, &ok).trimmed();
     if (!ok || target.isEmpty())
@@ -524,7 +499,7 @@ void MainWindow::transfer(bool move)
 
 void MainWindow::doTransfer(const QStringList &src, const QString &target, bool move, const QString &title)
 {
-    const QString tgt = Vfs::isDocker(target) ? Vfs::clean(target) : QFileInfo(target).absoluteFilePath();
+    const QString tgt = Vfs::clean(target);
     QApplication::setOverrideCursor(Qt::WaitCursor);
     const bool intoDir = Vfs::isDir(tgt);
     QApplication::restoreOverrideCursor();
@@ -536,6 +511,7 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
     QProgressDialog progress(title + QStringLiteral("..."), tr("Anuluj"), 0, src.size(), this);
     progress.setWindowModality(Qt::WindowModal);
     progress.setMinimumDuration(400);
+    DialogProgress reporter(&progress);
 
     bool yesToAll = false;
     QStringList errors;
@@ -544,16 +520,13 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
         if (progress.wasCanceled())
             break;
 
-        const QString s = Vfs::isDocker(src[i]) ? Vfs::clean(src[i]) : QFileInfo(src[i]).absoluteFilePath();
+        const QString s = Vfs::clean(src[i]);
         QString d = intoDir ? Vfs::join(tgt, Vfs::fileName(s)) : tgt;
         if (Vfs::clean(s) == Vfs::clean(d)) {
             if (move)
                 continue;
-            d = uniqueCopyNameAny(d); // kopia w tym samym katalogu
+            d = Vfs::uniqueCopyName(d); // kopia w tym samym katalogu
         }
-        const bool viaDocker = Vfs::isDocker(s) || Vfs::isDocker(d);
-        // Oba po tej samej maszynie zdalnej: cp/mv na niej, bez przesylania danych tutaj i z powrotem
-        const bool sameRemote = !viaDocker && Remote::isRemote(s) && Remote::keyOf(s) == Remote::keyOf(d);
         if ((Vfs::clean(d) + '/').startsWith(Vfs::clean(s) + '/') && Vfs::isDir(s)) {
             errors << tr("%1: nie można skopiować katalogu do niego samego").arg(s);
             continue;
@@ -565,7 +538,7 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
                 progress.show();
                 QApplication::processEvents();
             }
-            const auto r = QMessageBox::question(&progress, title, tr("\"%1\" już istnieje. Nadpisać?").arg(Remote::displayPath(d)),
+            const auto r = QMessageBox::question(&progress, title, tr("\"%1\" już istnieje. Nadpisać?").arg(Vfs::displayPath(d)),
                 QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::No | QMessageBox::Cancel,
                 QMessageBox::No);
             if (r == QMessageBox::Cancel)
@@ -576,18 +549,14 @@ void MainWindow::doTransfer(const QStringList &src, const QString &target, bool 
                 yesToAll = true;
         }
 
-        bool done;
+        // Adapter dla pary (zrodlo, cel): cp na jednej maszynie, docker cp, sshfs, przeladunek...
         QString err;
-        if (viaDocker)
-            done = move ? Docker::move(s, d, &progress, &err) : Docker::copy(s, d, &progress, &err);
-        else if (sameRemote)
-            done = move ? Remote::move(s, d, &progress, &err) : Remote::copy(s, d, &progress, &err);
-        else
-            done = move ? FileOps::movePath(s, d, &progress) : FileOps::copyPath(s, d, &progress);
+        const bool done = move ? Vfs::Transfers::move(s, d, &reporter, &err)
+                               : Vfs::Transfers::copy(s, d, &reporter, &err);
         if (progress.wasCanceled())
             break;
         if (!done)
-            errors << (err.isEmpty() ? s : QStringLiteral("%1: %2").arg(s, err));
+            errors << (err.isEmpty() ? Vfs::displayPath(s) : QStringLiteral("%1: %2").arg(Vfs::displayPath(s), err));
     }
     progress.setValue(src.size());
 
@@ -604,9 +573,10 @@ void MainWindow::refreshNonLocal()
 {
     for (FilePanel *p : {m_left, m_right}) {
         const QString path = p->currentPath();
-        if (Vfs::isDocker(path) || Remote::isRemote(path))
+        const Vfs::FsPtr fs = Vfs::fsFor(path);
+        if (!fs->isMounted() || fs->isNetwork())
             p->refresh();
-        if (Remote::isRemote(path)) {
+        if (fs->isMounted() && fs->isNetwork()) {
             QPointer<FilePanel> panel(p);
             QTimer::singleShot(2100, this, [panel, path]() {
                 if (panel && panel->currentPath() == path)
@@ -624,10 +594,8 @@ void MainWindow::makeDir()
     if (!ok || name.isEmpty())
         return;
     QString err;
-    const bool ok2 = Vfs::isDocker(active()->currentPath())
-        ? Docker::makeDir(Vfs::join(active()->currentPath(), name), &err)
-        : QDir(active()->currentPath()).mkpath(name);
-    if (!ok2) {
+    const QString dir = active()->currentPath();
+    if (!Vfs::fsFor(dir)->makeDir(Vfs::join(dir, name), &err)) {
         QMessageBox::warning(this, tr("Nowy katalog"), tr("Nie można utworzyć katalogu \"%1\"\n%2").arg(name, err));
         return;
     }
@@ -641,21 +609,12 @@ void MainWindow::makeFile()
                                                QLineEdit::Normal, tr("nowy.txt"), &ok).trimmed();
     if (!ok || name.isEmpty())
         return;
-    if (Vfs::isDocker(active()->currentPath())) {
-        QString err;
-        if (!Docker::makeFile(Vfs::join(active()->currentPath(), name), &err)) {
-            QMessageBox::warning(this, tr("Nowy plik"), tr("Nie można utworzyć pliku \"%1\":\n%2").arg(name, err));
-            return;
-        }
-        active()->selectName(name);
+    QString err;
+    const QString dir = active()->currentPath();
+    if (!Vfs::fsFor(dir)->makeFile(Vfs::join(dir, name), &err)) {
+        QMessageBox::warning(this, tr("Nowy plik"), tr("Nie można utworzyć pliku \"%1\":\n%2").arg(name, err));
         return;
     }
-    QFile f(QDir(active()->currentPath()).filePath(name));
-    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-        QMessageBox::warning(this, tr("Nowy plik"), tr("Nie można utworzyć pliku \"%1\":\n%2").arg(name, f.errorString()));
-        return;
-    }
-    f.close();
     active()->selectName(name);
 }
 
@@ -667,8 +626,8 @@ void MainWindow::deleteItems(bool permanent)
 
     const QString what = src.size() == 1 ? QStringLiteral("\"%1\"").arg(Vfs::fileName(src.first()))
                                          : tr("%1 elementów").arg(src.size());
-    if (!permanent && Vfs::isDocker(src.first()))
-        permanent = true; // w kontenerze nie ma kosza
+    if (!permanent && !Vfs::fsFor(src.first())->canTrash())
+        permanent = true; // np. w kontenerze nie ma kosza
     const QString question = permanent ? tr("Usunąć TRWALE %1?").arg(what)
                                        : tr("Przenieść do kosza %1?").arg(what);
     if (QMessageBox::question(this, tr("Usuń"), question) != QMessageBox::Yes)
@@ -677,16 +636,13 @@ void MainWindow::deleteItems(bool permanent)
     QStringList errors, noTrash;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     for (const QString &p : src) {
+        const Vfs::FsPtr fs = Vfs::fsFor(p);
+        QString err;
         if (permanent) {
-            QString err;
-            if (!removeAny(p, &err))
-                errors << (err.isEmpty() ? p : QStringLiteral("%1: %2").arg(p, err));
-        } else if (Remote::isRemote(p)) {
-            QString err;
-            if (!Remote::trash(p, &err)) // kosz na maszynie zdalnej (gio), jesli jest
-                noTrash << p;
-        } else if (!QFile::moveToTrash(p)) {
-            noTrash << p; // np. pendrive bez kosza
+            if (!fs->remove(p, &err))
+                errors << (err.isEmpty() ? fs->displayPath(p) : QStringLiteral("%1: %2").arg(fs->displayPath(p), err));
+        } else if (!fs->trash(p, &err)) {
+            noTrash << p; // np. pendrive bez kosza, maszyna zdalna bez gio
         }
     }
     QApplication::restoreOverrideCursor();
@@ -696,9 +652,10 @@ void MainWindow::deleteItems(bool permanent)
                    .arg(noTrash.join('\n'))) == QMessageBox::Yes) {
         QApplication::setOverrideCursor(Qt::WaitCursor);
         for (const QString &p : noTrash) {
+            const Vfs::FsPtr fs = Vfs::fsFor(p);
             QString err;
-            if (!removeAny(p, &err))
-                errors << (err.isEmpty() ? p : QStringLiteral("%1: %2").arg(p, err));
+            if (!fs->remove(p, &err))
+                errors << (err.isEmpty() ? fs->displayPath(p) : QStringLiteral("%1: %2").arg(fs->displayPath(p), err));
         }
         QApplication::restoreOverrideCursor();
     }
@@ -726,9 +683,7 @@ void MainWindow::renameItem()
         return;
     }
     QString err;
-    const bool renamed = Vfs::isDocker(dirPath) ? Docker::rename(p, newPath, &err)
-                                                : QDir(dirPath).rename(oldName, newName);
-    if (!renamed) {
+    if (!Vfs::fsFor(dirPath)->rename(p, newPath, &err)) {
         QMessageBox::warning(this, tr("Zmień nazwę"), tr("Nie udało się zmienić nazwy.\n%1").arg(err));
         return;
     }
@@ -804,7 +759,7 @@ void MainWindow::setClipboard(bool cut)
     QList<QUrl> urls;
     QByteArray gnome = cut ? "cut" : "copy";
     for (const QString &p : src) {
-        if (Vfs::isDocker(p))
+        if (!Vfs::fsFor(p)->isMounted())
             continue; // inne programy i tak nie umieja sciezek docker://
         const QUrl u = QUrl::fromLocalFile(p);
         urls << u;
@@ -857,7 +812,7 @@ void MainWindow::copyPathToClipboard()
     if (src.isEmpty())
         src << active()->currentPath();
     for (QString &p : src)
-        p = Remote::scpPath(p); // na maszynie zdalnej: user@host:/sciezka
+        p = Vfs::fsFor(p)->copyablePath(p); // na maszynie zdalnej: user@host:/sciezka
     QApplication::clipboard()->setText(src.join('\n'));
     statusBar()->showMessage(tr("Skopiowano ścieżkę"), 2000);
 }
@@ -912,25 +867,19 @@ void MainWindow::switchTerminalFocus()
 
 void MainWindow::openTerminal()
 {
-    if (Vfs::isDocker(active()->currentPath())) {
-        if (!Docker::openTerminal(active()->currentPath()))
-            QMessageBox::warning(this, tr("Terminal"), tr("Nie udało się otworzyć terminala w kontenerze."));
-        return;
-    }
-    const QString key = Remote::keyOf(active()->currentPath());
-    if (!key.isEmpty()) { // powloka na maszynie zdalnej w katalogu panelu
-        const QStringList cmd = QStringList{QStringLiteral("ssh")} + Remote::sshArgs(key, true)
-            + QStringList{QStringLiteral("cd -- %1 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l")
-                              .arg(Remote::shellQuote(Remote::remotePath(active()->currentPath())))};
-        const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toUpper();
-        const bool konsole = desktop.contains(QLatin1String("KDE"))
-                             && !QStandardPaths::findExecutable(QStringLiteral("konsole")).isEmpty();
-        if (!QProcess::startDetached(konsole ? QStringLiteral("konsole") : QStringLiteral("x-terminal-emulator"),
-                                     QStringList{QStringLiteral("-e")} + cmd))
+    // Powloka tam, gdzie jest panel: lokalnie, na maszynie zdalnej, w kontenerze
+    const QString dir = active()->currentPath();
+    const Vfs::Command cmd = Vfs::fsFor(dir)->terminalCommand(dir);
+    if (cmd.program.isEmpty()) {
+        if (!AppFinder::openTerminal(dir))
             QMessageBox::warning(this, tr("Terminal"), tr("Nie znaleziono emulatora terminala."));
         return;
     }
-    if (!AppFinder::openTerminal(active()->currentPath()))
+    const QString desktop = qEnvironmentVariable("XDG_CURRENT_DESKTOP").toUpper();
+    const bool konsole = desktop.contains(QLatin1String("KDE"))
+                         && !QStandardPaths::findExecutable(QStringLiteral("konsole")).isEmpty();
+    if (!QProcess::startDetached(konsole ? QStringLiteral("konsole") : QStringLiteral("x-terminal-emulator"),
+                                 QStringList{QStringLiteral("-e"), cmd.program} + cmd.args))
         QMessageBox::warning(this, tr("Terminal"), tr("Nie znaleziono emulatora terminala."));
 }
 
@@ -960,46 +909,37 @@ void MainWindow::showProperties()
         return QStringLiteral("%1 (%2 B)").arg(loc.formattedDataSize(bytes), loc.toString(bytes));
     };
 
-    if (Vfs::isDocker(src.first())) {
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        qint64 total = 0;
-        for (const QString &p : src)
-            total += qMax<qint64>(0, Docker::diskUsage(p));
-        const bool dir = src.size() == 1 && Vfs::isDir(src.first());
-        QApplication::restoreOverrideCursor();
-        QString container, inner;
-        Vfs::parseDocker(src.first(), &container, &inner);
+    const Vfs::FsPtr fs = Vfs::fsFor(src.first());
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    // Rozmiar liczy system plikow: lokalnie przegladajac katalogi, zdalnie "du" tam, gdzie sa pliki
+    qint64 total = 0, files = 0;
+    for (const QString &p : src) {
+        qint64 n = -1;
+        total += qMax<qint64>(0, fs->diskUsage(p, &n));
+        files = (n < 0 || files < 0) ? -1 : files + n;
+    }
+    QApplication::restoreOverrideCursor();
+
+    if (!fs->isMounted()) { // np. kontener - bez szczegolow z QFileInfo
+        const bool dir = src.size() == 1 && fs->isDir(src.first());
+        const QString name = fs->fileName(src.first());
         QString text;
         if (src.size() == 1) {
-            const QMimeType mime = QMimeDatabase().mimeTypeForFile(Vfs::fileName(src.first()), QMimeDatabase::MatchExtension);
-            text = tr("<b>%1</b><br><br>Typ: %2<br>Kontener: %3<br>Lokalizacja: %4<br>Rozmiar: %5")
-                       .arg(Vfs::fileName(src.first()).toHtmlEscaped(),
+            const QMimeType mime = QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension);
+            text = tr("<b>%1</b><br><br>Typ: %2<br>Miejsce: %3<br>Lokalizacja: %4<br>Rozmiar: %5")
+                       .arg(name.toHtmlEscaped(),
                             dir ? tr("katalog") : mime.comment().toHtmlEscaped(),
-                            container.toHtmlEscaped(),
-                            QFileInfo(inner).path().toHtmlEscaped(),
+                            fs->title().toHtmlEscaped(),
+                            fs->nativePath(fs->parentOf(src.first())).toHtmlEscaped(),
                             sizeText(total));
         } else {
-            text = tr("Zaznaczono %1 elementów<br>Kontener: %2<br>Rozmiar: %3")
-                       .arg(src.size()).arg(container.toHtmlEscaped(), sizeText(total));
+            text = tr("Zaznaczono %1 elementów<br>Miejsce: %2<br>Rozmiar: %3")
+                       .arg(src.size()).arg(fs->title().toHtmlEscaped(), sizeText(total));
         }
         QMessageBox box(QMessageBox::Information, tr("Właściwości"), text, QMessageBox::Close, this);
         box.exec();
         return;
     }
-
-    const bool remote = Remote::isRemote(src.first());
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    qint64 total = 0, files = 0;
-    for (const QString &p : src) {
-        if (remote) { // du na maszynie zdalnej zamiast przegladania przez siec
-            total += qMax<qint64>(0, Remote::diskUsage(p));
-            continue;
-        }
-        qint64 n = 0;
-        total += FileOps::totalSize(p, &n);
-        files += n;
-    }
-    QApplication::restoreOverrideCursor();
 
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Właściwości"));
@@ -1018,11 +958,11 @@ void MainWindow::showProperties()
         iconLabel->setPixmap(QIcon::fromTheme(mime.iconName(), QIcon::fromTheme(mime.genericIconName())).pixmap(48, 48));
         form->addRow(iconLabel, new QLabel(QStringLiteral("<b>%1</b>").arg(fi.fileName().toHtmlEscaped()), &dlg));
         addRow(tr("Typ:"), QStringLiteral("%1 (%2)").arg(mime.comment(), mime.name()));
-        addRow(tr("Lokalizacja:"), Remote::displayPath(fi.absolutePath()));
+        addRow(tr("Lokalizacja:"), fs->displayPath(fi.absolutePath()));
         if (fi.isSymLink())
             addRow(tr("Dowiązanie do:"), fi.symLinkTarget());
         addRow(tr("Rozmiar:"), sizeText(total));
-        if (fi.isDir() && !remote)
+        if (fi.isDir() && files >= 0)
             addRow(tr("Zawiera:"), tr("%1 plików").arg(loc.toString(files)));
         if (fi.birthTime().isValid())
             addRow(tr("Utworzono:"), loc.toString(fi.birthTime(), QLocale::LongFormat));
@@ -1031,9 +971,9 @@ void MainWindow::showProperties()
         addRow(tr("Uprawnienia:"), permString(fi.permissions()));
     } else {
         addRow(tr("Zaznaczono:"), tr("%1 elementów").arg(src.size()));
-        addRow(tr("Lokalizacja:"), Remote::displayPath(active()->currentPath()));
+        addRow(tr("Lokalizacja:"), fs->displayPath(active()->currentPath()));
         addRow(tr("Rozmiar:"), sizeText(total));
-        if (!remote)
+        if (files >= 0)
             addRow(tr("Plików razem:"), loc.toString(files));
     }
 

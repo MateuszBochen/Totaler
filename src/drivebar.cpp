@@ -1,5 +1,6 @@
 #include "drivebar.h"
 #include "docker.h"
+#include "vfs/vfs.h"
 #include "remote.h"
 
 #include <QDir>

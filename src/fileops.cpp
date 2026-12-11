@@ -1,11 +1,10 @@
 #include "fileops.h"
 
-#include <QApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
-#include <QProgressDialog>
+#include "vfs/progress.h"
 
 namespace FileOps {
 
@@ -23,13 +22,12 @@ bool removePath(const QString &path)
     return QFile::remove(path);
 }
 
-bool copyPath(const QString &src, const QString &dst, QProgressDialog *progress)
+bool copyPath(const QString &src, const QString &dst, Progress *progress)
 {
     if (progress) {
-        if (progress->wasCanceled())
+        if (progress->isCanceled())
             return false;
-        progress->setLabelText(src);
-        QApplication::processEvents();
+        progress->setLabel(src);
     }
 
     QFileInfo fi(src);
@@ -59,7 +57,7 @@ bool copyPath(const QString &src, const QString &dst, QProgressDialog *progress)
     return true;
 }
 
-bool movePath(const QString &src, const QString &dst, QProgressDialog *progress)
+bool movePath(const QString &src, const QString &dst, Progress *progress)
 {
     QFileInfo s(src), d(dst);
     const bool mergeDirs = s.isDir() && !s.isSymLink() && d.isDir() && !d.isSymLink();
@@ -100,23 +98,6 @@ qint64 totalSize(const QString &path, qint64 *fileCount, const std::atomic_bool 
     if (fileCount)
         *fileCount = count;
     return total;
-}
-
-QString uniqueCopyName(const QString &path)
-{
-    const QFileInfo fi(path);
-    const QString name = fi.fileName();
-    QString ext;
-    const int dot = name.lastIndexOf('.');
-    if (!fi.isDir() && dot > 0)
-        ext = name.mid(dot);
-    const QString base = name.left(name.size() - ext.size());
-    for (int n = 1;; ++n) {
-        const QString suffix = n == 1 ? QStringLiteral(" (kopia)") : QStringLiteral(" (kopia %1)").arg(n);
-        const QString candidate = fi.dir().filePath(base + suffix + ext);
-        if (!exists(candidate))
-            return candidate;
-    }
 }
 
 }

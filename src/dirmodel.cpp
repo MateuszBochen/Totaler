@@ -1,6 +1,6 @@
 #include "dirmodel.h"
 #include "remote.h"
-#include "docker.h"
+#include "vfs/vfs.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -62,29 +62,18 @@ void DirModel::setDirSizeByName(const QString &name, qint64 size)
 
 bool DirModel::setPath(const QString &path, QString *error)
 {
-    const bool remote = Vfs::isDocker(path);
-    QString clean = Vfs::clean(path);
-    if (!remote) {
-        QDir dir(path);
-        if (!dir.exists() || !dir.isReadable()) {
-            if (error)
-                *error = tr("Brak dostępu do katalogu %1").arg(path);
-            return false;
-        }
-        clean = QDir::cleanPath(dir.absolutePath());
-    }
+    const Vfs::FsPtr fs = Vfs::fsFor(path);
+    const QString clean = fs->clean(path);
 
     // Najpierw wczytaj do bufora - przy bledzie (np. kontener zatrzymany) panel zostaje gdzie byl.
     const QString oldPath = m_path;
-    const bool oldRemote = m_remote;
+    const Vfs::FsPtr oldFs = m_fs;
     QVector<Entry> oldEntries = m_entries;
     m_path = clean;
-    m_remote = remote;
-    m_network = Remote::isRemote(clean);
+    m_fs = fs;
     if (!load(error)) {
         m_path = oldPath;
-        m_remote = oldRemote;
-        m_network = Remote::isRemote(oldPath);
+        m_fs = oldFs;
         m_entries = oldEntries;
         return false;
     }
@@ -98,8 +87,8 @@ bool DirModel::setPath(const QString &path, QString *error)
     m_dirSizes.clear();
     m_pending.clear();
     m_spinner.stop();
-    if (!m_remote)
-        m_watcher.addPath(m_path); // w kontenerze nie ma powiadomien - Ctrl+R
+    if (m_fs->isMounted())
+        m_watcher.addPath(m_path); // np. w kontenerze nie ma powiadomien - Ctrl+R
     endResetModel();
     return true;
 }
@@ -142,41 +131,20 @@ bool DirModel::load(QString *error)
         entries.append(up);
     }
 
-    if (m_remote) {
-        QString container, inner;
-        Vfs::parseDocker(m_path, &container, &inner);
-        QList<Docker::Entry> list;
-        if (!Docker::list(container, inner, &list, error))
-            return false;
-        for (const Docker::Entry &d : list) {
-            if (!m_showHidden && d.name.startsWith('.'))
-                continue;
-            Entry e;
-            e.name = d.name;
-            e.path = Vfs::join(m_path, d.name);
-            e.dir = d.dir;
-            e.link = d.link;
-            e.size = d.size;
-            e.mtime = d.mtime;
-            entries.append(e);
-        }
-    } else {
-        QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
-        if (m_showHidden)
-            filters |= QDir::Hidden;
-        const QFileInfoList list = QDir(m_path).entryInfoList(filters, QDir::NoSort);
-        entries.reserve(entries.size() + list.size());
-        for (const QFileInfo &fi : list) {
-            Entry e;
-            e.name = fi.fileName();
-            e.path = fi.absoluteFilePath();
-            e.dir = fi.isDir();
-            e.link = fi.isSymLink();
-            e.size = fi.isDir() ? 0 : fi.size();
-            e.mtime = fi.lastModified();
-            e.info = fi;
-            entries.append(e);
-        }
+    QVector<Vfs::Entry> list;
+    if (!m_fs->list(m_path, m_showHidden, &list, error))
+        return false;
+    entries.reserve(entries.size() + list.size());
+    for (const Vfs::Entry &v : list) {
+        Entry e;
+        e.name = v.name;
+        e.path = m_fs->join(m_path, v.name);
+        e.dir = v.dir;
+        e.link = v.link;
+        e.size = v.size;
+        e.mtime = v.mtime;
+        e.info = v.info;
+        entries.append(e);
     }
     m_entries = entries;
     applySort();
@@ -359,7 +327,7 @@ QVariant DirModel::data(const QModelIndex &index, int role) const
             if (e.icon.isNull()) {
                 if (e.parent) {
                     e.icon = QIcon::fromTheme(QStringLiteral("go-up"), m_iconProvider.icon(QFileIconProvider::Folder));
-                } else if (!m_remote && !m_network) {
+                } else if (m_fs && m_fs->isMounted() && !m_fs->isNetwork()) {
                     e.icon = m_iconProvider.icon(e.info);
                 } else if (e.dir) {
                     e.icon = QIcon::fromTheme(e.link ? QStringLiteral("folder-link") : QStringLiteral("folder"),
@@ -425,7 +393,7 @@ QMimeData *DirModel::mimeData(const QModelIndexList &indexes) const
     QList<QUrl> urls;
     QStringList paths;
     for (int r : sorted) {
-        if (!m_remote)
+        if (m_fs && m_fs->isMounted())
             urls << QUrl::fromLocalFile(filePath(r));
         paths << filePath(r);
     }

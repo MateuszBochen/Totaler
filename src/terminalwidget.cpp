@@ -1,8 +1,9 @@
 #include "terminalwidget.h"
 #include "remote.h"
-#include "docker.h"
+#include "vfs/vfs.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QFocusEvent>
 #include <QFontDatabase>
 #include <QFontInfo>
@@ -34,24 +35,16 @@ QString shellQuote(const QString &s)
     return QLatin1Char('\'') + q + QLatin1Char('\'');
 }
 
+// Ktora powloka: jedna na system plikow (ten komputer, maszyna, kontener)
 QString contextOf(const QString &path)
 {
-    QString container;
-    if (Vfs::parseDocker(path, &container, nullptr))
-        return QStringLiteral("docker:") + container;
-    const QString key = Remote::keyOf(path);
-    if (!key.isEmpty())
-        return QStringLiteral("ssh:") + key;
-    return QStringLiteral("local");
+    return Vfs::fsFor(path)->id();
 }
 
-// Katalog do "cd" w powloce: w kontenerze, na maszynie zdalnej albo lokalnie
+// Katalog do "cd" w powloce: sciezka tam, gdzie dziala powloka
 QString shellDir(const QString &path)
 {
-    QString inner;
-    if (Vfs::parseDocker(path, nullptr, &inner))
-        return inner;
-    return Remote::remotePath(path);
+    return Vfs::fsFor(path)->nativePath(path);
 }
 
 }
@@ -81,39 +74,30 @@ void TerminalWidget::start(const QString &path)
 {
     stop();
 
-    QString container, inner;
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
     QString startDir = QDir::homePath();
     QString program;
     QStringList args;
-    const QString key = Remote::keyOf(path);
-    if (Vfs::parseDocker(path, &container, &inner)) {
-        const int colon = container.indexOf(':');
-        const QString name = colon > 0 ? container.mid(colon + 1) : container;
-        const QStringList dockerArgs = {QStringLiteral("exec"), QStringLiteral("-it"), QStringLiteral("-w"), inner, name,
-                                        QStringLiteral("sh"), QStringLiteral("-c"),
-                                        QStringLiteral("command -v bash >/dev/null && exec bash || exec sh")};
-        if (key.isEmpty()) {
-            program = QStandardPaths::findExecutable(QStringLiteral("docker"));
-            args = dockerArgs;
-        } else { // kontener na maszynie zdalnej
-            QStringList quoted;
-            for (const QString &a : dockerArgs)
-                quoted << shellQuote(a);
-            program = QStandardPaths::findExecutable(QStringLiteral("ssh"));
-            args = Remote::sshArgs(key, true) + QStringList{QStringLiteral("docker ") + quoted.join(' ')};
-        }
-    } else if (!key.isEmpty()) {
-        // Powloka na maszynie zdalnej, w katalogu panelu - przez istniejace polaczenie SSH
-        program = QStandardPaths::findExecutable(QStringLiteral("ssh"));
-        args = Remote::sshArgs(key, true)
-               + QStringList{QStringLiteral("cd -- %1 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l")
-                                 .arg(shellQuote(Remote::remotePath(path)))};
-    } else {
-        startDir = path;
+    const Vfs::Command cmd = Vfs::fsFor(path)->terminalCommand(path);
+    if (cmd.program.isEmpty()) {
+        startDir = path; // lokalna powloka w katalogu panelu
+        const QString shell = qEnvironmentVariable("SHELL");
+        program = !shell.isEmpty() && QFileInfo(shell).isExecutable() ? shell : QStringLiteral("/bin/bash");
+    } else { // ssh na maszynie zdalnej, docker exec w kontenerze...
+        program = QStandardPaths::findExecutable(cmd.program);
+        args = cmd.args;
     }
-    m_context = contextOf(path);
+    // Biblioteka terminala ustawia TERM=xterm, a np. domyslny ~/.bashrc w Ubuntu/Debianie wlacza
+    // kolorowy prompt tylko dla *-256color. Terminal umie 256 kolorow i truecolor - powiedz to
+    // powloce (ssh przekazuje TERM na maszyne zdalna). COLORFGBG: jasne/ciemne tlo dla programow
+    // typu vim, mc.
+    if (!program.isEmpty()) {
+        args = QStringList{QStringLiteral("TERM=xterm-256color"), QStringLiteral("COLORTERM=truecolor"),
+                           dark ? QStringLiteral("COLORFGBG=15;0") : QStringLiteral("COLORFGBG=0;15"), program}
+               + args;
+        program = QStringLiteral("/usr/bin/env");
+    }
 
-    const bool dark = palette().color(QPalette::Window).lightness() < 128;
     QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     if (!QFontInfo(mono).fixedPitch()) { // terminal wymaga czcionki o stalej szerokosci
         mono.setFamily(QStringLiteral("Monospace"));

@@ -1,33 +1,15 @@
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QList>
 #include <QString>
 #include <QStringList>
 
-class QProgressDialog;
+class Progress;
 
-// Sciezki w panelu: lokalne ("/home/x") albo w kontenerze ("docker://nazwa/etc/nginx").
-// Funkcje Vfs dzialaja dla obu rodzajow.
-namespace Vfs {
-
-bool isDocker(const QString &path);
-bool parseDocker(const QString &path, QString *container, QString *inner);
-QString dockerPath(const QString &container, const QString &inner);
-
-QString clean(const QString &path);
-QString join(const QString &dir, const QString &name);
-QString parentOf(const QString &path); // pusty dla katalogu glownego
-QString fileName(const QString &path);
-bool isRoot(const QString &path);
-bool exists(const QString &path);
-bool isDir(const QString &path);
-bool sameContainer(const QString &a, const QString &b);
-// Otwiera plik domyslnym programem (z kontenera najpierw pobiera kopie).
-bool openFile(const QString &path, QString *error = nullptr);
-
-}
-
+// Niskopoziomowe wywolania programu docker (lokalnie albo na maszynie zdalnej przez SSH).
+// Operacje na plikach w kontenerach: Vfs::DockerFs (vfs/dockerfs.h).
 namespace Docker {
 
 struct Container
@@ -51,22 +33,12 @@ bool available();
 // key: maszyna zdalna ("" = ten komputer). Sciezki kontenerow na maszynie: docker://klucz:kontener/...
 QList<Container> running(bool *ok = nullptr, const QString &key = QString());
 
-bool list(const QString &container, const QString &inner, QList<Entry> *out, QString *error);
+// "docker <args>" na maszynie key ("" = ten komputer)
+bool run(const QString &key, const QStringList &args, QByteArray *out = nullptr, QString *error = nullptr,
+         Progress *progress = nullptr, int timeoutMs = 120000);
+// container: "kontener" albo "klucz:kontener"
 bool exec(const QString &container, const QStringList &cmd, QString *error = nullptr,
-          QByteArray *out = nullptr, QProgressDialog *progress = nullptr);
-
-// Kopiowanie/przenoszenie miedzy dowolnymi sciezkami (lokalna <-> kontener, kontener <-> kontener).
-// dst to pelna sciezka docelowa. Istniejacy katalog docelowy jest laczony z zrodlowym.
-bool copy(const QString &src, const QString &dst, QProgressDialog *progress, QString *error);
-bool move(const QString &src, const QString &dst, QProgressDialog *progress, QString *error);
-bool remove(const QString &path, QString *error);
-bool makeDir(const QString &path, QString *error);
-bool makeFile(const QString &path, QString *error);
-bool rename(const QString &from, const QString &to, QString *error);
-qint64 diskUsage(const QString &path); // -1 = nieznany
-
-// Pobiera plik z kontenera do katalogu tymczasowego (do otwarcia/podgladu).
-QString fetchToTemp(const QString &path, QString *error);
-bool openTerminal(const QString &path);
+          QByteArray *out = nullptr, Progress *progress = nullptr);
+bool list(const QString &container, const QString &inner, QList<Entry> *out, QString *error);
 
 }

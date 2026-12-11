@@ -1,6 +1,10 @@
 #include "panelview.h"
 
+#include <QApplication>
+#include <QDrag>
 #include <QHeaderView>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QKeyEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
@@ -83,6 +87,20 @@ QItemSelectionModel::SelectionFlags PanelView::selectionCommand(const QModelInde
     // Klawiatura nie zmienia zaznaczenia - robimy to sami w keyPressEvent.
     if (event && event->type() == QEvent::KeyPress)
         return QItemSelectionModel::NoUpdate;
+    if (event && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease
+                  || event->type() == QEvent::MouseButtonDblClick)) {
+        const auto *me = static_cast<const QMouseEvent *>(event);
+        // Ctrl+klik (przelacz) i Shift+klik (zakres) - jak zwykle
+        if (me->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+            return QTreeView::selectionCommand(index, event);
+        // Prawy klik na niezaznaczonym: menu dla tego pliku, wiec zaznaczenie znika.
+        // Na zaznaczonym: menu dla calego zaznaczenia.
+        if (me->button() == Qt::RightButton && event->type() == QEvent::MouseButtonPress)
+            return index.isValid() && !selectionModel()->isSelected(index) ? QItemSelectionModel::Clear
+                                                                           : QItemSelectionModel::NoUpdate;
+        // Zwykle klikniecie tylko przesuwa kursor (na czerwono: Spacja, Insert, Ctrl/Shift+klik)
+        return QItemSelectionModel::NoUpdate;
+    }
     return QTreeView::selectionCommand(index, event);
 }
 
@@ -105,44 +123,55 @@ void PanelView::keyPressEvent(QKeyEvent *e)
         return;
     }
 
-    if ((e->modifiers() & Qt::ShiftModifier) && cur.isValid()
-        && (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down
-            || e->key() == Qt::Key_PageUp || e->key() == Qt::Key_PageDown
-            || e->key() == Qt::Key_Home || e->key() == Qt::Key_End)) {
-        // Zakres od punktu startu (kotwicy) do kursora. Ruch w druga strone
-        // zmniejsza zakres i przywraca poprzedni stan wierszy - czyli odznacza.
-        // Gdy wiersz startowy byl zaznaczony, Shift+strzalki odznaczaja.
-        if (m_anchorRow < 0) {
-            m_anchorRow = cur.row();
+    if (shiftNav && cur.isValid()) {
+        // Zakres od pliku startowego do kursora, bez pliku pod kursorem: zmieniaja sie pliki,
+        // z ktorych kursor schodzi, a ruch w druga strone (z trzymanym Shiftem) je przywraca.
+        // Plik startowy niezaznaczony - zaznaczanie, zaznaczony - odznaczanie.
+        // Plik pod kursorem dochodzi przy Shift+Home/End i przy Shift+strzalce na koncu listy;
+        // strzalka w druga strone najpierw zdejmuje tylko jego (jeden plik na nacisniecie).
+        const QModelIndex parent = cur.parent();
+        const int from = cur.row();
+        const int last = model()->rowCount(parent) - 1;
+        if (!m_shiftActive) {
+            m_shiftActive = true;
+            m_anchorRow = from;
             m_anchorBase = selectionModel()->selection();
-            m_anchorDeselect = selectionModel()->isSelected(cur);
+            m_shiftDeselect = selectionModel()->isSelected(cur);
+            m_cursorIncluded = false;
         }
-        QTreeView::keyPressEvent(e);
-        const QModelIndex now = currentIndex();
-        if (now.isValid()) {
-            const QModelIndex parent = cur.parent();
-            // Jak w TC: zaznaczane sa wiersze, przez ktore kursor przeszedl; wiersz pod kursorem
-            // nie (chyba ze kursor dobil do poczatku/konca listy - wtedy tez).
-            int a = m_anchorRow, b = now.row();
-            const bool edge = now.row() == 0 || now.row() == model()->rowCount(parent) - 1;
-            if (!edge || now.row() == m_anchorRow) {
-                if (b > a) --b;
-                else if (b < a) ++b;
-                else b = a - 1; // powrot do startu: pusty zakres
-            }
-            if (b < a && now.row() != m_anchorRow) std::swap(a, b);
-            QItemSelection range;
-            for (int r = a; r <= b && r < model()->rowCount(parent); ++r) {
-                const QModelIndex i = model()->index(r, 0, parent);
-                if (model()->flags(i) & Qt::ItemIsSelectable) // ".." nigdy
-                    range.select(i, model()->index(r, model()->columnCount(parent) - 1, parent));
-            }
-            selectionModel()->select(m_anchorBase, QItemSelectionModel::ClearAndSelect | rows);
-            if (m_anchorBase.isEmpty())
-                selectionModel()->clearSelection();
-            selectionModel()->select(range, (m_anchorDeselect ? QItemSelectionModel::Deselect : QItemSelectionModel::Select) | rows);
-            viewport()->update();
+        const bool up = e->key() == Qt::Key_Up, down = e->key() == Qt::Key_Down;
+        const bool wouldMove = (up && from > 0) || (down && from < last);
+        if (m_cursorIncluded && (up || down) && wouldMove) {
+            m_cursorIncluded = false; // tylko zdejmij plik pod kursorem, kursor zostaje
+        } else {
+            QTreeView::keyPressEvent(e); // ruch kursora (selectionCommand: NoUpdate)
+            const int to = currentIndex().isValid() ? currentIndex().row() : from;
+            m_cursorIncluded = to == from || e->key() == Qt::Key_Home || e->key() == Qt::Key_End;
         }
+        const int now = currentIndex().isValid() ? currentIndex().row() : from;
+        int a = m_anchorRow, b = now;
+        if (b > a) --b;        // w dol: od startu do wiersza nad kursorem
+        else if (b < a) ++b;   // w gore: od wiersza pod kursorem do startu
+        else b = a - 1;        // kursor na starcie: pusto
+        if (b < a && now != m_anchorRow)
+            std::swap(a, b);
+        if (m_cursorIncluded) {
+            a = qMin(a, now);
+            b = qMax(b, now);
+            if (now == m_anchorRow)
+                a = b = now;
+        }
+        QItemSelection range;
+        for (int r = a; r <= b && r <= last; ++r) {
+            const QModelIndex i = model()->index(r, 0, parent);
+            if (model()->flags(i) & Qt::ItemIsSelectable) // ".." nigdy
+                range.select(i, model()->index(r, model()->columnCount(parent) - 1, parent));
+        }
+        selectionModel()->select(m_anchorBase, QItemSelectionModel::ClearAndSelect | rows);
+        if (m_anchorBase.isEmpty())
+            selectionModel()->clearSelection();
+        selectionModel()->select(range, (m_shiftDeselect ? QItemSelectionModel::Deselect : QItemSelectionModel::Select) | rows);
+        viewport()->update();
         return;
     }
 
@@ -198,14 +227,69 @@ void PanelView::focusOutEvent(QFocusEvent *event)
 
 void PanelView::resetAnchor()
 {
+    m_shiftActive = false;
     m_anchorRow = -1;
     m_anchorBase.clear();
+}
+
+void PanelView::keyReleaseEvent(QKeyEvent *e)
+{
+    if (e->key() == Qt::Key_Shift)
+        resetAnchor(); // nastepny ruch z Shiftem ustali tryb od nowa
+    QTreeView::keyReleaseEvent(e);
 }
 
 void PanelView::mousePressEvent(QMouseEvent *e)
 {
     resetAnchor();
+    m_pressPos = e->pos();
+    const QModelIndex idx = indexAt(e->pos());
+    // Zwykle klikniecie na niezaznaczonym pliku: ewentualne przeciaganie obslugujemy sami
+    // (Qt przeciaga tylko zaznaczone elementy).
+    m_pressIndex = e->button() == Qt::LeftButton && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+                       && idx.isValid() && !selectionModel()->isSelected(idx)
+                       && (model()->flags(idx) & Qt::ItemIsDragEnabled)
+                   ? QPersistentModelIndex(idx)
+                   : QPersistentModelIndex();
     QTreeView::mousePressEvent(e);
+}
+
+void PanelView::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_pressIndex.isValid() && (e->buttons() & Qt::LeftButton)) {
+        // Bez przekazania dalej - inaczej ruch myszy zaznaczylby wiersz
+        if ((e->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+            m_dragIndex = m_pressIndex;
+            m_pressIndex = QPersistentModelIndex();
+            startDrag(model()->supportedDragActions());
+        }
+        return;
+    }
+    m_pressIndex = QPersistentModelIndex();
+    QTreeView::mouseMoveEvent(e);
+}
+
+void PanelView::startDrag(Qt::DropActions supportedActions)
+{
+    // Przeciagany jest niezaznaczony plik spod myszy albo cale zaznaczenie
+    QModelIndexList indexes;
+    if (m_dragIndex.isValid())
+        indexes << model()->index(m_dragIndex.row(), 0, m_dragIndex.parent());
+    else
+        indexes = selectionModel()->selectedRows(0);
+    m_dragIndex = QPersistentModelIndex();
+    if (indexes.isEmpty())
+        return;
+    QMimeData *data = model()->mimeData(indexes);
+    if (!data)
+        return;
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    const QIcon icon = indexes.first().data(Qt::DecorationRole).value<QIcon>();
+    if (!icon.isNull())
+        drag->setPixmap(icon.pixmap(32, 32));
+    // Wlasciwa operacja (kopiuj/przenies) dzieje sie po stronie upuszczenia - tu nic nie usuwamy
+    drag->exec(supportedActions, defaultDropAction());
 }
 
 void PanelView::reset()

@@ -1,8 +1,7 @@
 #include "filepanel.h"
 #include "dirmodel.h"
-#include "docker.h"
+#include "vfs/vfs.h"
 #include "drivebar.h"
-#include "fileops.h"
 #include "panelview.h"
 #include "remote.h"
 #include "terminalwidget.h"
@@ -101,17 +100,13 @@ FilePanel::FilePanel(QWidget *parent)
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this]() {
         // "serwer:/x", "/x" i "~/x" na maszynie panelu, docker://...
         const QString text = Remote::fromInput(QDir::fromNativeSeparators(m_pathEdit->text().trimmed()), currentPath());
-        QString target;
-        if (Vfs::isDocker(text) || text.startsWith('/'))
-            target = text;
-        else if (Vfs::isDocker(currentPath()))
-            target = Vfs::join(currentPath(), text);
-        else
-            target = QDir(currentPath()).absoluteFilePath(text);
+        const QString target = text.startsWith('/') || !Vfs::fsFor(text)->isMounted()
+            ? text                              // bezwzgledna albo docker://...
+            : Vfs::join(currentPath(), text);   // wzgledna do katalogu panelu
         if (setPath(target))
             focusView();
         else
-            m_pathEdit->setText(Remote::displayPath(currentPath()));
+            m_pathEdit->setText(Vfs::displayPath(currentPath()));
     });
     connect(m_model, &DirModel::directoryChanged, this, &FilePanel::refresh);
     connect(m_model, &DirModel::filesDropped, this,
@@ -138,19 +133,19 @@ bool FilePanel::setPath(const QString &path, const QString &select)
         m_sizeJobs = 0;
     }
     QString error;
-    const QString key = Remote::keyOf(path);
-    if (!key.isEmpty() && !Remote::alive(key)) {
-        emit connectionLost(this, key);
+    const Vfs::FsPtr fs = Vfs::fsFor(path);
+    if (!fs->alive()) {
+        emit connectionLost(this, fs->hostKey());
         return false;
     }
     if (!m_model->setPath(path, &error)) {
-        if (Vfs::isDocker(path) && !error.isEmpty())
-            QMessageBox::warning(this, tr("Docker"), tr("Nie można otworzyć %1\n\n%2").arg(Remote::displayPath(path), error));
+        if (!fs->isMounted() && !error.isEmpty()) // np. kontener zatrzymany
+            QMessageBox::warning(this, tr("Otwórz katalog"), tr("Nie można otworzyć %1\n\n%2").arg(fs->displayPath(path), error));
         return false;
     }
-    m_pathEdit->setText(Remote::displayPath(m_model->path()));
+    m_pathEdit->setText(fs->displayPath(m_model->path()));
     m_driveBar->setCurrentPath(m_model->path());
-    m_pathEdit->setToolTip(Remote::keyOf(m_model->path()).isEmpty()
+    m_pathEdit->setToolTip(fs->hostKey().isEmpty()
         ? QString()
         : tr("Ścieżki zaczynające się od / i ~ są na maszynie zdalnej.\n"
              "Na tym komputerze: local:/ścieżka (albo file:///ścieżka)."));
@@ -171,27 +166,23 @@ void FilePanel::refresh()
         selected.insert(m_model->fileName(i.row()));
 
     QString p = currentPath();
-    const QString key = Remote::keyOf(p);
-    if (!key.isEmpty() && !Remote::alive(key)) {
-        emit connectionLost(this, key); // jeden komunikat w oknie glownym, bez pytan o haslo w tle
+    const Vfs::FsPtr fs = Vfs::fsFor(p);
+    if (!fs->alive()) {
+        emit connectionLost(this, fs->hostKey()); // jeden komunikat w oknie glownym, bez pytan o haslo w tle
         return;
     }
-    if (Vfs::isDocker(p)) {
-        QString error;
-        if (!m_model->reload(&error)) { // kontener zatrzymany albo katalog zniknal
-            QMessageBox::warning(this, tr("Docker"), tr("Nie można odświeżyć %1\n\n%2").arg(p, error));
-            setPath(QDir::homePath());
-            return;
-        }
-    } else {
+    if (fs->isMounted() && !fs->isDir(p)) {
         // Katalog zniknal? Idz w gore az do istniejacego.
-        if (!QFileInfo(p).isDir()) {
-            while (!QFileInfo(p).isDir() && !QDir(p).isRoot() && !Remote::isMountRoot(p))
-                p = QFileInfo(p).absolutePath();
-            setPath(p);
-            return;
-        }
-        m_model->reload();
+        while (!fs->isDir(p) && !fs->parentOf(p).isEmpty())
+            p = fs->parentOf(p);
+        setPath(p);
+        return;
+    }
+    QString error;
+    if (!m_model->reload(&error)) { // np. kontener zatrzymany albo katalog zniknal
+        QMessageBox::warning(this, tr("Odśwież"), tr("Nie można odświeżyć %1\n\n%2").arg(fs->displayPath(p), error));
+        setPath(QDir::homePath());
+        return;
     }
 
     QItemSelection sel;
@@ -325,12 +316,9 @@ void FilePanel::calculateDirSize(int row)
         m_model->setDirSizeByName(name, total);
         updateStatus();
     });
-    watcher->setFuture(QtConcurrent::run([path, cancel]() -> qint64 {
-        if (Vfs::isDocker(path))
-            return Docker::diskUsage(path);
-        if (Remote::isRemote(path))
-            return Remote::diskUsage(path); // du na maszynie - bez przegladania przez siec
-        return FileOps::totalSize(path, nullptr, cancel.get());
+    const Vfs::FsPtr fs = m_model->fileSystem(); // zdalnie: du na maszynie - bez przegladania przez siec
+    watcher->setFuture(QtConcurrent::run([fs, path, cancel]() -> qint64 {
+        return fs->diskUsage(path, nullptr, cancel.get());
     }));
 }
 
@@ -378,21 +366,15 @@ void FilePanel::updateStatus()
     // kazde zapytanie to podroz przez siec, a status zmienia sie przy kazdym ruchu kursora.
     if (m_wherePath != currentPath()) {
         m_wherePath = currentPath();
-        QString container;
-        Remote::Machine machine;
-        const bool remote = Remote::machine(Remote::keyOf(currentPath()), &machine);
-        if (Vfs::parseDocker(currentPath(), &container, nullptr)) {
-            const int colon = container.lastIndexOf(':');
-            m_where = tr("kontener Docker: %1").arg(colon > 0 ? container.mid(colon + 1) : container);
-            if (remote)
-                m_where += tr(" na %1").arg(machine.title());
-        } else if (remote) {
-            const QStorageInfo st(currentPath()); // sshfs podaje miejsce na dysku maszyny zdalnej
-            m_where = tr("%1   |   wolne: %2").arg(machine.title(), loc.formattedDataSize(st.bytesAvailable()));
-        } else {
-            const QStorageInfo st(currentPath());
-            m_where = tr("wolne: %1").arg(loc.formattedDataSize(st.bytesAvailable()));
-        }
+        // "kontener Docker: web na serwer", "serwer   |   wolne: ...", "wolne: ..."
+        const Vfs::FsPtr fs = m_model->fileSystem();
+        QStringList parts;
+        if (!fs->title().isEmpty())
+            parts << fs->title();
+        const qint64 free = fs->freeSpace(currentPath());
+        if (free >= 0)
+            parts << tr("wolne: %1").arg(loc.formattedDataSize(free));
+        m_where = parts.join(QStringLiteral("   |   "));
     }
     const QString where = m_where;
     QString text = tr("Zaznaczono %1 z %2 (%3)   |   %4")

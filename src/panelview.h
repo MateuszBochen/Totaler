@@ -4,8 +4,8 @@
 #include <QTreeView>
 
 // Lista plikow w stylu "commandera": kursor (pasek) jest niezalezny od
-// zaznaczenia. Strzalki tylko przesuwaja kursor, Insert/Spacja zaznacza,
-// Shift+strzalki zaznacza idac w gore/dol.
+// zaznaczenia. Strzalki i zwykle klikniecie tylko przesuwaja kursor; Insert/Spacja
+// i Ctrl+klik zaznaczaja, Shift+strzalki i Shift+klik zaznaczaja zakres.
 class PanelView : public QTreeView
 {
     Q_OBJECT
@@ -19,7 +19,10 @@ protected:
     QItemSelectionModel::SelectionFlags selectionCommand(const QModelIndex &index,
                                                          const QEvent *event) const override;
     void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void startDrag(Qt::DropActions supportedActions) override;
     void reset() override;
     void drawRow(QPainter *painter, const QStyleOptionViewItem &option,
                  const QModelIndex &index) const override;
@@ -31,9 +34,17 @@ protected:
 
 private:
     void resetAnchor();
-    int m_anchorRow = -1;            // Shift+strzalki: wiersz startowy zakresu
-    QItemSelection m_anchorBase;     // zaznaczenie sprzed rozpoczecia zakresu
-    bool m_anchorDeselect = false;
+    // Shift+strzalki: zakres od pliku startowego do kursora, liczony od nowa przy kazdym ruchu
+    bool m_shiftActive = false;
+    int m_anchorRow = -1;          // plik, na ktorym zaczal sie ruch z Shiftem
+    QItemSelection m_anchorBase;   // zaznaczenie sprzed ruchu z Shiftem
+    bool m_shiftDeselect = false;  // plik startowy byl zaznaczony - odznaczanie
+    bool m_cursorIncluded = false; // plik pod kursorem tez w zakresie (Home/End, koniec listy)
 
     QPoint m_lastDropPos;
+
+    // Przeciaganie niezaznaczonego pliku (zwykle klikniecie go nie zaznacza)
+    QPersistentModelIndex m_pressIndex;
+    QPoint m_pressPos;
+    QPersistentModelIndex m_dragIndex;
 };

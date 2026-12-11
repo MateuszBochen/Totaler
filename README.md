@@ -114,8 +114,12 @@ Some applications, such as "Show in folder" in Chrome and Firefox, don't use the
 |---|---|
 | Insert | select / deselect and move down |
 | Space | select / deselect (on a folder it also calculates the size) |
-| Shift+↑/↓, PgUp/PgDn, Home/End | select a range (moving back deselects) |
+| Shift+↑/↓, PgUp/PgDn | select the files the cursor leaves; moving back (Shift still held) undoes it one file at a time; starting on a selected file deselects instead |
+| Shift+Home/End | the same, up to and including the first / last file |
 | Esc | deselect all |
+| click | move the cursor only (no selection) |
+| Ctrl+click / Shift+click | select / deselect one item / select a range |
+| right click | menu for the clicked item (or for the selection, if you click a selected item) |
 
 ### View and navigation
 
@@ -189,12 +193,21 @@ src/
   dirmodel.*          folder model (local and inside containers)
   drivemanager.*      drive detection and mounting, container list
   drivebar.*          drive buttons and the "Drives" menu
+  vfs/                file system layer, one interface for every kind of place
+    filesystem.h      FileSystem interface: list, mkdir, rename, remove, du, shell, terminal...
+    vfs.*             registry: path -> FileSystem (registerProvider), path helpers
+    localfs.*         this computer (LocalFs) and the shared base for mounted places
+    remotefs.*        remote machine: sshfs for reading, cp/mv/rm/du run over SSH
+    dockerfs.*        container, local or on a remote machine (docker exec)
+    transfer.*        Transfer interface: copy/move between two file systems, adapter registry
+    adapters.*        same-fs, docker cp, mounted (sshfs), staged (via a temp dir on a middle machine)
+    progress.*        progress/cancel without widgets
   remote.*            remote machines: SSH ControlMaster, sshfs mount of /, commands over SSH
   sshconnect.*        saved remote machines, add/manage dialogs
-  docker.*            docker://container/... paths
+  docker.*            low-level docker calls (ps, exec, list)
   terminalwidget.*    embedded terminal (QMLTermWidget)
   terminal.qml
-  fileops.*           copy, move, delete, sizes
+  fileops.*           copy, move, delete, sizes of locally visible files
   appfinder.*         "Open with" (.desktop files)
   settingsdialog.*    settings
 packaging/            .desktop file and icons

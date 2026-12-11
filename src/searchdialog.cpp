@@ -1,5 +1,5 @@
 #include "searchdialog.h"
-#include "docker.h"
+#include "vfs/vfs.h"
 #include "remote.h"
 
 #include <QCheckBox>
@@ -148,7 +148,7 @@ void SearchDialog::setStartDir(const QString &dir)
     if (m_running)
         return;
     m_contextPath = dir;
-    m_dir->setText(Remote::displayPath(dir));
+    m_dir->setText(Vfs::displayPath(dir));
 }
 
 void SearchDialog::updateButtons()
@@ -164,17 +164,17 @@ void SearchDialog::start()
         return;
     // Katalog: jak w pasku sciezki panelu ("serwer:/x", "local:/x", docker://..., wzgledny)
     const QString input = m_dir->text().trimmed();
-    QString dir = input == Remote::displayPath(m_contextPath) ? m_contextPath : Remote::fromInput(input, m_contextPath);
-    if (!Vfs::isDocker(dir) && !dir.startsWith('/'))
+    QString dir = input == Vfs::displayPath(m_contextPath) ? m_contextPath : Remote::fromInput(input, m_contextPath);
+    if (Vfs::fsFor(dir)->isMounted() && !dir.startsWith('/'))
         dir = Vfs::join(m_contextPath, dir);
-    dir = Vfs::clean(dir);
-    const QString key = Remote::keyOf(dir);
-    if (!key.isEmpty() && !Remote::alive(key)) {
+    const Vfs::FsPtr fs = Vfs::fsFor(dir);
+    dir = fs->clean(dir);
+    if (!fs->alive()) {
         m_status->setText(tr("Brak połączenia z maszyną zdalną."));
         return;
     }
-    if (!Vfs::isDir(dir)) {
-        m_status->setText(tr("Katalog nie istnieje: %1").arg(Remote::displayPath(dir)));
+    if (!fs->isDir(dir)) {
+        m_status->setText(tr("Katalog nie istnieje: %1").arg(fs->displayPath(dir)));
         return;
     }
 
@@ -190,23 +190,16 @@ void SearchDialog::start()
     const QString text = m_text->text();
     const bool recursive = m_recursive->isChecked();
 
-    if (!Vfs::isDocker(dir) && key.isEmpty()) {
+    if (fs->isMounted() && !fs->isNetwork()) {
         startLocal(dir, masks, text, recursive);
         return;
     }
 
     // Maszyna zdalna albo kontener: find (i grep) tam, gdzie sa pliki - szybko i bez sshfs
-    QString inner = Remote::remotePath(dir);
-    QString container;
-    if (Vfs::parseDocker(dir, &container, &inner)) {
-        const int colon = container.lastIndexOf(':');
-        if (colon > 0)
-            container = container.mid(colon + 1);
-    }
     QStringList names;
     for (const QString &m : masks)
         names << QStringLiteral("-iname %1").arg(Remote::shellQuote(m));
-    QString script = QStringLiteral("find %1 -mindepth 1").arg(Remote::shellQuote(inner));
+    QString script = QStringLiteral("find %1 -mindepth 1").arg(Remote::shellQuote(fs->nativePath(dir)));
     if (!recursive)
         script += QStringLiteral(" -maxdepth 1");
     if (!m_hidden)
@@ -218,30 +211,8 @@ void SearchDialog::start()
         script += QStringLiteral(" -type f -exec grep -l -i -F -e %1 {} +").arg(Remote::shellQuote(text));
     script += QStringLiteral(" 2>/dev/null; true");
 
-    QString program;
-    QStringList args;
-    if (Vfs::isDocker(dir)) {
-        const QStringList dockerArgs = {QStringLiteral("exec"), container, QStringLiteral("sh"), QStringLiteral("-c"), script};
-        if (key.isEmpty()) {
-            program = QStringLiteral("docker");
-            args = dockerArgs;
-        } else {
-            QStringList quoted;
-            for (const QString &a : dockerArgs)
-                quoted << Remote::shellQuote(a);
-            program = QStringLiteral("ssh");
-            args = Remote::sshArgs(key) + QStringList{QStringLiteral("docker ") + quoted.join(' ')};
-        }
-    } else {
-        program = QStringLiteral("ssh");
-        args = Remote::sshArgs(key) + QStringList{script};
-    }
-    QString ref;
-    Vfs::parseDocker(dir, &ref, nullptr);
-    const bool docker = Vfs::isDocker(dir);
-    startCommand(program, args, [docker, ref, key](const QString &p) {
-        return docker ? Vfs::dockerPath(ref, p) : Remote::localPath(key, p);
-    });
+    const Vfs::Command cmd = fs->shellCommand(script);
+    startCommand(cmd.program, cmd.args, [fs](const QString &p) { return fs->panelPath(p); });
 }
 
 void SearchDialog::startLocal(const QString &dir, const QStringList &masks, const QString &text, bool recursive)
@@ -347,12 +318,12 @@ void SearchDialog::addResults(const QStringList &paths)
         auto *item = new QTreeWidgetItem;
         const QString name = Vfs::fileName(p);
         item->setText(0, name);
-        item->setText(1, Remote::displayPath(Vfs::parentOf(p)));
+        item->setText(1, Vfs::displayPath(Vfs::parentOf(p)));
         item->setData(0, Qt::UserRole, p);
         item->setToolTip(1, item->text(1));
         // Ikona: lokalnie wiemy, czy to katalog; zdalnie - po rozszerzeniu (bez pytan przez siec)
-        const bool local = !Vfs::isDocker(p) && !Remote::isRemote(p);
-        if (local && QFileInfo(p).isDir())
+        const Vfs::FsPtr fs = Vfs::fsFor(p);
+        if (fs->isMounted() && !fs->isNetwork() && QFileInfo(p).isDir())
             item->setIcon(0, iconProvider.icon(QFileIconProvider::Folder));
         else {
             const QMimeType mt = mimeDb.mimeTypeForFile(name, QMimeDatabase::MatchExtension);

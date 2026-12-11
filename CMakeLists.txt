@@ -37,6 +37,13 @@ add_executable(totaler
     src/docker.cpp
     src/terminalwidget.cpp
     src/filemanager1.cpp
+    src/vfs/progress.cpp
+    src/vfs/vfs.cpp
+    src/vfs/localfs.cpp
+    src/vfs/remotefs.cpp
+    src/vfs/dockerfs.cpp
+    src/vfs/transfer.cpp
+    src/vfs/adapters.cpp
     resources.qrc
 )
 target_link_libraries(totaler PRIVATE Qt5::Widgets Qt5::Network Qt5::DBus Qt5::Concurrent Qt5::Qml Qt5::Quick Qt5::QuickWidgets)

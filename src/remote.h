@@ -9,7 +9,7 @@
 
 #include <functional>
 
-class QProgressDialog;
+class Progress;
 class QWidget;
 
 // Maszyny zdalne (SSH). Panel "jest" na zdalnej maszynie: widzi jej pliki, dyski
@@ -64,15 +64,9 @@ void cleanupStale();
 QString shellQuote(const QString &s);
 QStringList sshArgs(const QString &key, bool tty = false); // argumenty ssh przed poleceniem
 bool run(const QString &key, const QString &command, QByteArray *out = nullptr, QString *error = nullptr,
-         QProgressDialog *progress = nullptr, int timeoutMs = 60000);
+         Progress *progress = nullptr, int timeoutMs = 60000);
 
-// Operacje na plikach w obrebie jednej maszyny - bez przesylania danych przez ten komputer.
-bool copy(const QString &src, const QString &dst, QProgressDialog *progress, QString *error);
-bool move(const QString &src, const QString &dst, QProgressDialog *progress, QString *error);
-bool remove(const QString &path, QString *error);
-bool trash(const QString &path, QString *error);   // gio trash na maszynie
-qint64 diskUsage(const QString &path);             // -1 = nieznany
-qint64 freeSpace(const QString &path);             // -1 = nieznany
+// Operacje na plikach maszyny: Vfs::RemoteFs (vfs/remotefs.h).
 
 // Tryb pomocnika SSH_ASKPASS ("totaler --askpass"): podaje haslo procesowi ssh.
 int askpassMain(int argc, char *argv[]);

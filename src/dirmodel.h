@@ -13,6 +13,8 @@
 #include <QTimer>
 #include <QVector>
 
+#include "vfs/filesystem.h"
+
 // Plaska lista zawartosci jednego katalogu, w stylu "commandera":
 // ".." zawsze na pierwszym miejscu, potem katalogi, potem pliki.
 class DirModel : public QAbstractTableModel
@@ -26,7 +28,7 @@ public:
     bool setPath(const QString &path, QString *error = nullptr);
     QString path() const { return m_path; }
     bool reload(QString *error = nullptr);
-    bool isRemote() const { return m_remote; }
+    const Vfs::FsPtr &fileSystem() const { return m_fs; }
     void setShowHidden(bool show);
 
     bool isParentEntry(int row) const;
@@ -81,8 +83,7 @@ private:
     QString extension(const Entry &e) const;
 
     QString m_path;
-    bool m_remote = false;
-    bool m_network = false; // maszyna zdalna (sshfs) - bez czytania zawartosci plikow
+    Vfs::FsPtr m_fs; // system plikow biezacego katalogu (lokalny, maszyna zdalna, kontener...)
     QVector<Entry> m_entries;
     QHash<QString, qint64> m_dirSizes; // nazwa katalogu -> rozmiar
     QSet<QString> m_pending;

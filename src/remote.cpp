@@ -1,5 +1,6 @@
 #include "remote.h"
-#include "docker.h"
+#include "vfs/progress.h"
+#include "vfs/vfs.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -21,7 +22,6 @@
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QProgressDialog>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QUrl>
@@ -136,7 +136,7 @@ bool masterAlive(const SshSite &site)
 
 // Synchroniczne uruchomienie; z oknem postepu UI zyje i mozna anulowac.
 bool runProcess(const QString &program, const QStringList &args, QByteArray *out, QString *error,
-                QProgressDialog *progress, int timeoutMs,
+                Progress *progress, int timeoutMs,
                 std::function<void(const QByteArray &partialOut)> onCancel = {})
 {
     QProcess p;
@@ -154,8 +154,8 @@ bool runProcess(const QString &program, const QStringList &args, QByteArray *out
         if (p.state() == QProcess::NotRunning)
             break;
         if (progress) {
-            QApplication::processEvents();
-            if (progress->wasCanceled()) {
+            progress->poll();
+            if (progress->isCanceled()) {
                 if (onCancel)
                     onCancel(p.readAllStandardOutput());
                 p.kill();
@@ -186,7 +186,7 @@ bool runProcess(const QString &program, const QStringList &args, QByteArray *out
 static const QByteArray kPidTag = "__totaler_pid=";
 
 bool runSite(const SshSite &site, const QString &command, QByteArray *out, QString *error,
-             QProgressDialog *progress, int timeoutMs)
+             Progress *progress, int timeoutMs)
 {
     if (!progress)
         return runProcess(QStringLiteral("ssh"), clientArgs(site, false) + QStringList{command}, out, error, nullptr,
@@ -758,7 +758,7 @@ QStringList sshArgs(const QString &key, bool tty)
 }
 
 bool run(const QString &key, const QString &command, QByteArray *out, QString *error,
-         QProgressDialog *progress, int timeoutMs)
+         Progress *progress, int timeoutMs)
 {
     Machine m;
     if (!machine(key, &m)) {
@@ -767,78 +767,6 @@ bool run(const QString &key, const QString &command, QByteArray *out, QString *e
         return false;
     }
     return runSite(m.site, command, out, error, progress, timeoutMs);
-}
-
-bool copy(const QString &src, const QString &dst, QProgressDialog *progress, QString *error)
-{
-    const QString key = keyOf(src);
-    const QString rs = remotePath(src), rd = remotePath(dst);
-    if (progress) {
-        progress->setLabelText(displayPath(src));
-        QApplication::processEvents();
-    }
-    // Istniejacy katalog docelowy: polacz zawartosc (jak przy kopiowaniu lokalnym)
-    const bool merge = QFileInfo(src).isDir() && QFileInfo(dst).isDir();
-    const QString cmd = QStringLiteral("cp -a -- %1 %2")
-                            .arg(shellQuote(merge ? rs + QStringLiteral("/.") : rs), shellQuote(rd));
-    return run(key, cmd, nullptr, error, progress, 0);
-}
-
-bool move(const QString &src, const QString &dst, QProgressDialog *progress, QString *error)
-{
-    if (!QFileInfo::exists(dst) && !QFileInfo(dst).isSymLink()) {
-        if (progress) {
-            progress->setLabelText(displayPath(src));
-            QApplication::processEvents();
-        }
-        return run(keyOf(src), QStringLiteral("mv -- %1 %2").arg(shellQuote(remotePath(src)), shellQuote(remotePath(dst))),
-                   nullptr, error, progress, 0);
-    }
-    return copy(src, dst, progress, error) && remove(src, error);
-}
-
-bool remove(const QString &path, QString *error)
-{
-    const QString r = remotePath(path);
-    if (r == QLatin1String("/") || r.isEmpty()) {
-        if (error)
-            *error = QObject::tr("Odmowa usunięcia katalogu głównego maszyny zdalnej.");
-        return false;
-    }
-    return run(keyOf(path), QStringLiteral("rm -rf -- %1").arg(shellQuote(r)), nullptr, error, nullptr, 0);
-}
-
-bool trash(const QString &path, QString *error)
-{
-    return run(keyOf(path), QStringLiteral("gio trash -- %1").arg(shellQuote(remotePath(path))), nullptr, error);
-}
-
-qint64 diskUsage(const QString &path)
-{
-    QByteArray out;
-    const QString q = shellQuote(remotePath(path));
-    // GNU du: bajty; busybox: kilobajty
-    if (!run(keyOf(path), QStringLiteral("s=$(du -sb -- %1 2>/dev/null | cut -f1); "
-                                                    "if [ -n \"$s\" ]; then echo \"$s\"; "
-                                                    "else echo K$(du -sk -- %1 2>/dev/null | cut -f1); fi").arg(q),
-             &out, nullptr, nullptr, 0))
-        return -1;
-    const QByteArray v = out.trimmed().split('\t').value(0).trimmed();
-    if (v.startsWith('K'))
-        return v.mid(1).toLongLong() * 1024;
-    bool ok = false;
-    const qint64 n = v.toLongLong(&ok);
-    return ok ? n : -1;
-}
-
-qint64 freeSpace(const QString &path)
-{
-    QByteArray out;
-    const QString q = shellQuote(remotePath(path));
-    if (!run(keyOf(path), QStringLiteral("df -Pk -- %1 | tail -n 1").arg(q), &out, nullptr, nullptr, 10000))
-        return -1;
-    const QList<QByteArray> f = out.simplified().split(' ');
-    return f.size() >= 4 ? f[3].toLongLong() * 1024 : -1;
 }
 
 // ---------------------------------------------------------------------------
