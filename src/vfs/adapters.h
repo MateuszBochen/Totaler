@@ -31,6 +31,18 @@ public:
               Progress *progress, QString *error) const override;
 };
 
+// Archiwum -> miejsce widoczne lokalnie (ten komputer, sshfs): wypakowanie przez libarchive.
+// Do kontenera itp. dociera przez StagedTransfer (wypakowanie do katalogu tymczasowego).
+class ArchiveExtractTransfer : public Transfer
+{
+public:
+    QString name() const override { return QStringLiteral("archive-extract"); }
+    int priority() const override { return 50; }
+    bool supports(const FileSystem &src, const FileSystem &dst) const override;
+    bool copy(FileSystem &srcFs, const QString &src, FileSystem &dstFs, const QString &dst,
+              Progress *progress, QString *error) const override;
+};
+
 // Oba widoczne jako lokalne sciezki (ten komputer, sshfs): zwykle kopiowanie plikow.
 class MountedTransfer : public Transfer
 {

@@ -44,6 +44,8 @@ private:
     void updateButtons();
 
     void startLocal(const QString &dir, const QStringList &masks, const QString &text, bool recursive);
+    // Bez powloki (np. archiwum): przegladanie katalogow przez FileSystem::list(), tylko nazwy
+    void startWalk(const QString &dir, const QStringList &masks, bool recursive);
     void startCommand(const QString &program, const QStringList &args, std::function<QString(const QString &)> map);
 
     QString m_contextPath; // katalog panelu - kontekst dla wpisanych sciezek

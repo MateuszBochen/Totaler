@@ -27,8 +27,9 @@ struct Entry
 // Program z argumentami do uruchomienia na tym komputerze (ssh ..., docker exec ...).
 struct Command
 {
-    QString program; // pusty = lokalna powloka w katalogu (terminal)
+    QString program; // pusty = lokalna powloka w katalogu workDir (terminal)
     QStringList args;
+    QString workDir;
 };
 
 // Miejsce z plikami: ten komputer, maszyna zdalna, kontener Dockera...
@@ -43,7 +44,7 @@ struct Command
 class FileSystem
 {
 public:
-    enum class Kind { Local, Remote, Docker, Other };
+    enum class Kind { Local, Remote, Docker, Archive, Other };
 
     virtual ~FileSystem() = default;
 
@@ -63,6 +64,11 @@ public:
     // Dostep przez siec: bez czytania zawartosci plikow (ikony), bez powiadomien o zmianach.
     virtual bool isNetwork() const = 0;
     virtual bool canTrash() const = 0;
+    // Tylko do odczytu (np. archiwum): kopiowanie do niego, usuwanie, zmiana nazwy - odmowa.
+    virtual bool isReadOnly() const { return false; }
+    // Mozna uruchomic shellCommand() (find/grep w wyszukiwarce). Bez powloki wyszukiwarka
+    // przeglada katalogi przez list().
+    virtual bool hasShell() const { return true; }
     // Polaczenie nadal dziala (np. SSH).
     virtual bool alive() const { return true; }
 
@@ -104,7 +110,7 @@ public:
     // --- Powloka ---
     // Nieinteraktywne "sh -c script" tam, gdzie leza pliki (np. find/grep w wyszukiwarce).
     virtual Command shellCommand(const QString &script) const = 0;
-    // Interaktywna powloka w katalogu (terminal). Pusty program = lokalna powloka w dir.
+    // Interaktywna powloka w katalogu (terminal). Pusty program = lokalna powloka w workDir.
     virtual Command terminalCommand(const QString &dir) const = 0;
 };
 

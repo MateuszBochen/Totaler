@@ -7,6 +7,7 @@ class QSpinBox;
 class QSlider;
 class QLabel;
 class QCheckBox;
+class QComboBox;
 
 struct AppSettings
 {
@@ -16,9 +17,14 @@ struct AppSettings
     int opacity = 100; // procent
     bool showHidden = false;
     bool fileManagerService = true; // "Pokaz w folderze" z przegladarek itd. otwiera Totaler
+    QString language;               // "" = jezyk systemu, "pl", "en", "zh_CN"
 
     static AppSettings load();
     void save() const;
+    // Jezyki interfejsu: kod -> nazwa w tym jezyku (polski jest jezykiem zrodlowym)
+    static QList<QPair<QString, QString>> languages();
+    // Jezyk do zaladowania: wybrany albo systemowy, a gdy systemowego nie ma - angielski
+    static QString effectiveLanguage(const QString &setting);
 };
 
 class SettingsDialog : public QDialog
@@ -41,4 +47,5 @@ private:
     QLabel *m_opacityLabel;
     QCheckBox *m_hidden;
     QCheckBox *m_fmService;
+    QComboBox *m_language;
 };

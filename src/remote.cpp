@@ -483,6 +483,9 @@ QString keyFor(const SshSite &site)
 
 QString keyOf(const QString &path)
 {
+    QString archive;
+    if (Vfs::parseArchive(path, &archive, nullptr))
+        return keyOf(archive); // archiwum lezace na maszynie zdalnej
     QString container;
     if (Vfs::parseDocker(path, &container, nullptr)) {
         const int colon = container.indexOf(':');
@@ -501,19 +504,19 @@ QString keyOf(const QString &path)
 
 bool isRemote(const QString &path)
 {
-    return !Vfs::isDocker(path) && !keyOf(path).isEmpty();
+    return !Vfs::isDocker(path) && !Vfs::isArchive(path) && !keyOf(path).isEmpty();
 }
 
 bool isMountRoot(const QString &path)
 {
     const QString key = keyOf(path);
-    return !key.isEmpty() && !Vfs::isDocker(path) && QDir::cleanPath(path) == mountDir(key);
+    return !key.isEmpty() && isRemote(path) && QDir::cleanPath(path) == mountDir(key);
 }
 
 QString remotePath(const QString &path)
 {
     const QString key = keyOf(path);
-    if (key.isEmpty() || Vfs::isDocker(path))
+    if (key.isEmpty() || !isRemote(path))
         return path;
     const QString rest = QDir::cleanPath(path).mid(mountDir(key).size());
     return rest.isEmpty() ? QStringLiteral("/") : rest;
@@ -529,6 +532,8 @@ QString localPath(const QString &key, const QString &remote)
 
 QString displayPath(const QString &path)
 {
+    if (Vfs::isArchive(path))
+        return Vfs::displayPath(path);
     if (Vfs::isDocker(path)) {
         // docker://klucz:kontener/x -> docker://kontener/x (maszyne pokazuje pasek dyskow)
         QString container, inner;
@@ -548,7 +553,7 @@ QString scpPath(const QString &path)
 {
     const QString key = keyOf(path);
     Machine m;
-    if (key.isEmpty() || Vfs::isDocker(path) || !machine(key, &m))
+    if (key.isEmpty() || !isRemote(path) || !machine(key, &m))
         return displayPath(path);
     return (m.site.user.isEmpty() ? QString() : m.site.user + '@') + m.site.host + ':' + remotePath(path);
 }

@@ -35,16 +35,20 @@ QString shellQuote(const QString &s)
     return QLatin1Char('\'') + q + QLatin1Char('\'');
 }
 
-// Ktora powloka: jedna na system plikow (ten komputer, maszyna, kontener)
+// Ktora powloka: lokalna albo jedna na system plikow z wlasna powloka (maszyna, kontener).
+// Np. archiwum nie ma powloki - terminal to lokalna powloka w jego katalogu.
 QString contextOf(const QString &path)
 {
-    return Vfs::fsFor(path)->id();
+    const Vfs::FsPtr fs = Vfs::fsFor(path);
+    return fs->terminalCommand(path).program.isEmpty() ? QStringLiteral("local") : fs->id();
 }
 
 // Katalog do "cd" w powloce: sciezka tam, gdzie dziala powloka
 QString shellDir(const QString &path)
 {
-    return Vfs::fsFor(path)->nativePath(path);
+    const Vfs::FsPtr fs = Vfs::fsFor(path);
+    const Vfs::Command cmd = fs->terminalCommand(path);
+    return cmd.program.isEmpty() ? cmd.workDir : fs->nativePath(path);
 }
 
 }
@@ -57,8 +61,9 @@ TerminalWidget::TerminalWidget(QWidget *parent)
     setMinimumHeight(60);
 }
 
-void TerminalWidget::openAt(const QString &path)
+void TerminalWidget::openAt(const QString &panelPath)
 {
+    const QString path = Vfs::shellPath(panelPath); // np. w archiwum: katalog archiwum
     if (!isRunning() || contextOf(path) != m_context) {
         start(path);
         return;
@@ -80,7 +85,7 @@ void TerminalWidget::start(const QString &path)
     QStringList args;
     const Vfs::Command cmd = Vfs::fsFor(path)->terminalCommand(path);
     if (cmd.program.isEmpty()) {
-        startDir = path; // lokalna powloka w katalogu panelu
+        startDir = cmd.workDir.isEmpty() ? QDir::homePath() : cmd.workDir; // lokalna powloka
         const QString shell = qEnvironmentVariable("SHELL");
         program = !shell.isEmpty() && QFileInfo(shell).isExecutable() ? shell : QStringLiteral("/bin/bash");
     } else { // ssh na maszynie zdalnej, docker exec w kontenerze...

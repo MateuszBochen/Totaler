@@ -19,6 +19,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Qt5 5.15 REQUIRED COMPONENTS Widgets Network DBus Concurrent Qml Quick QuickWidgets)
+find_package(LibArchive 3.3 REQUIRED)  # archiwa (zip, rar, 7z, tar...) - pakiet libarchive-dev
 
 add_executable(totaler
     src/main.cpp
@@ -44,13 +45,39 @@ add_executable(totaler
     src/vfs/dockerfs.cpp
     src/vfs/transfer.cpp
     src/vfs/adapters.cpp
+    src/vfs/archivefs.cpp
     resources.qrc
 )
-target_link_libraries(totaler PRIVATE Qt5::Widgets Qt5::Network Qt5::DBus Qt5::Concurrent Qt5::Qml Qt5::Quick Qt5::QuickWidgets)
+target_link_libraries(totaler PRIVATE Qt5::Widgets Qt5::Network Qt5::DBus Qt5::Concurrent Qt5::Qml Qt5::Quick Qt5::QuickWidgets
+                      LibArchive::LibArchive)
+
+# ---- Tlumaczenia: translations/*.ts -> build/translations/*.qm (lrelease z qttools5-dev-tools) ----
+find_program(LRELEASE_EXECUTABLE NAMES lrelease
+             HINTS /usr/lib/qt5/bin /usr/lib/x86_64-linux-gnu/qt5/bin NO_DEFAULT_PATH)
+find_program(LRELEASE_EXECUTABLE NAMES lrelease-qt5 lrelease)
+file(GLOB TS_FILES ${CMAKE_CURRENT_SOURCE_DIR}/translations/totaler_*.ts)
+set(QM_FILES)
+if(LRELEASE_EXECUTABLE)
+    foreach(ts ${TS_FILES})
+        get_filename_component(name ${ts} NAME_WE)
+        set(qm ${CMAKE_CURRENT_BINARY_DIR}/translations/${name}.qm)
+        add_custom_command(OUTPUT ${qm}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/translations
+            COMMAND ${LRELEASE_EXECUTABLE} -silent ${ts} -qm ${qm}
+            DEPENDS ${ts} VERBATIM)
+        list(APPEND QM_FILES ${qm})
+    endforeach()
+    add_custom_target(translations ALL DEPENDS ${QM_FILES})
+else()
+    message(WARNING "Brak lrelease (sudo apt install qttools5-dev-tools) - program bedzie tylko po polsku")
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS totaler RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES packaging/totaler.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+if(QM_FILES)
+    install(FILES ${QM_FILES} DESTINATION ${CMAKE_INSTALL_DATADIR}/totaler/translations)
+endif()
 
 # Ikona: SVG (skalowalna) + PNG w typowych rozmiarach jako zapas
 install(FILES packaging/icons/totaler.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)

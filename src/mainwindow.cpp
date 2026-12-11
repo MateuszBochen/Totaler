@@ -742,6 +742,16 @@ void MainWindow::showSettings()
                                      "Uruchomić ponownie teraz?")) == QMessageBox::Yes) {
             g_restartRequested = true;
             close();
+            return;
+        }
+    }
+    // Jezyk interfejsu ladowany jest przy starcie programu
+    if (m_settings.language != old.language) {
+        if (QMessageBox::question(this, tr("Ustawienia"),
+                                  tr("Język zmieni się po ponownym uruchomieniu programu.\n"
+                                     "Uruchomić ponownie teraz?")) == QMessageBox::Yes) {
+            g_restartRequested = true;
+            close();
         }
     }
 }
@@ -868,10 +878,10 @@ void MainWindow::switchTerminalFocus()
 void MainWindow::openTerminal()
 {
     // Powloka tam, gdzie jest panel: lokalnie, na maszynie zdalnej, w kontenerze
-    const QString dir = active()->currentPath();
+    const QString dir = Vfs::shellPath(active()->currentPath()); // np. w archiwum: katalog archiwum
     const Vfs::Command cmd = Vfs::fsFor(dir)->terminalCommand(dir);
     if (cmd.program.isEmpty()) {
-        if (!AppFinder::openTerminal(dir))
+        if (!AppFinder::openTerminal(cmd.workDir.isEmpty() ? QDir::homePath() : cmd.workDir))
             QMessageBox::warning(this, tr("Terminal"), tr("Nie znaleziono emulatora terminala."));
         return;
     }

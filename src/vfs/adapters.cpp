@@ -1,4 +1,5 @@
 #include "adapters.h"
+#include "archivefs.h"
 #include "dockerfs.h"
 #include "vfs.h"
 #include "../docker.h"
@@ -11,6 +12,7 @@ std::vector<std::unique_ptr<Transfer>> builtinTransfers()
     std::vector<std::unique_ptr<Transfer>> v;
     v.push_back(std::make_unique<SameFsTransfer>());
     v.push_back(std::make_unique<DockerCpTransfer>());
+    v.push_back(std::make_unique<ArchiveExtractTransfer>());
     v.push_back(std::make_unique<MountedTransfer>());
     v.push_back(std::make_unique<StagedTransfer>());
     return v;
@@ -57,6 +59,20 @@ bool DockerCpTransfer::copy(FileSystem &srcFs, const QString &src, FileSystem &d
     if (srcFs.isDir(src) && dstFs.isDir(dst))
         from += QStringLiteral("/."); // istniejacy katalog: polacz zawartosc
     return Docker::run(srcFs.hostKey(), {QStringLiteral("cp"), from, to}, nullptr, error, progress);
+}
+
+// ---------------------------------------------------------------------------
+
+bool ArchiveExtractTransfer::supports(const FileSystem &src, const FileSystem &dst) const
+{
+    return dynamic_cast<const ArchiveFs *>(&src) != nullptr && dst.isMounted();
+}
+
+bool ArchiveExtractTransfer::copy(FileSystem &srcFs, const QString &src, FileSystem &, const QString &dst,
+                                  Progress *progress, QString *error) const
+{
+    const auto &archive = static_cast<const ArchiveFs &>(srcFs);
+    return archive.extract(archive.nativePath(src), dst, progress, error);
 }
 
 // ---------------------------------------------------------------------------

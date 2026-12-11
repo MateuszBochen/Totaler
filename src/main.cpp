@@ -107,11 +107,25 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.installEventFilter(new OpaquePopups(&app));
 
+    // Jezyk interfejsu: z ustawien albo systemowy (polski jest w kodzie, reszta z plikow .qm)
+    const QString lang = AppSettings::effectiveLanguage(AppSettings::load().language);
+    QLocale::setDefault(QLocale(lang));
     // Tlumaczenia samego Qt (przyciski Tak/Nie/Anuluj w oknach pytan itd.)
     auto *qtTr = new QTranslator(&app);
-    if (qtTr->load(QLocale(), QStringLiteral("qtbase"), QStringLiteral("_"),
+    if (qtTr->load(QLocale(lang), QStringLiteral("qtbase"), QStringLiteral("_"),
                    QLibraryInfo::location(QLibraryInfo::TranslationsPath)))
         app.installTranslator(qtTr);
+    if (lang != QLatin1String("pl")) {
+        // Zainstalowane (/usr/share/totaler/translations) albo obok programu (build/translations)
+        auto *appTr = new QTranslator(&app);
+        for (const QString &dir : {QCoreApplication::applicationDirPath() + QStringLiteral("/translations"),
+                                   QCoreApplication::applicationDirPath() + QStringLiteral("/../share/totaler/translations")}) {
+            if (appTr->load(QStringLiteral("totaler_") + lang, dir)) {
+                app.installTranslator(appTr);
+                break;
+            }
+        }
+    }
     QApplication::setApplicationName("Totaler");
     QApplication::setOrganizationName("totaler");
     QApplication::setApplicationVersion("0.1.0");

@@ -194,6 +194,16 @@ void SearchDialog::start()
         startLocal(dir, masks, text, recursive);
         return;
     }
+    if (!fs->hasShell()) {
+        if (!text.isEmpty()) {
+            m_running = false;
+            updateButtons();
+            m_status->setText(tr("Szukanie tekstu w plikach nie działa w %1 - tylko po nazwie.").arg(fs->title()));
+            return;
+        }
+        startWalk(dir, masks, recursive);
+        return;
+    }
 
     // Maszyna zdalna albo kontener: find (i grep) tam, gdzie sa pliki - szybko i bez sshfs
     QStringList names;
@@ -260,6 +270,44 @@ void SearchDialog::startLocal(const QString &dir, const QStringList &masks, cons
         }
         flush();
         QMetaObject::invokeMethod(this, [this]() { finished(); }, Qt::QueuedConnection);
+    });
+}
+
+void SearchDialog::startWalk(const QString &dir, const QStringList &masks, bool recursive)
+{
+    QVector<QRegularExpression> res;
+    for (const QString &m : masks)
+        res << QRegularExpression(QRegularExpression::wildcardToRegularExpression(m),
+                                  QRegularExpression::CaseInsensitiveOption);
+    const auto cancel = m_cancel;
+    const bool hidden = m_hidden;
+    const Vfs::FsPtr fs = Vfs::fsFor(dir);
+    m_future = QtConcurrent::run([this, fs, dir, res, recursive, hidden, cancel]() {
+        QStringList batch;
+        QStringList queue{dir};
+        while (!queue.isEmpty() && !*cancel) {
+            const QString d = queue.takeFirst();
+            QVector<Vfs::Entry> entries;
+            if (!fs->list(d, hidden, &entries, nullptr))
+                continue;
+            for (const Vfs::Entry &e : entries) {
+                const QString path = fs->join(d, e.name);
+                if (e.dir && recursive && !e.link)
+                    queue << path;
+                for (const QRegularExpression &re : res) {
+                    if (re.match(e.name).hasMatch()) {
+                        batch << path;
+                        break;
+                    }
+                }
+            }
+            if (batch.size() >= 500) {
+                const QStringList b = batch;
+                batch.clear();
+                QMetaObject::invokeMethod(this, [this, b]() { addResults(b); }, Qt::QueuedConnection);
+            }
+        }
+        QMetaObject::invokeMethod(this, [this, batch]() { addResults(batch); finished(); }, Qt::QueuedConnection);
     });
 }
 

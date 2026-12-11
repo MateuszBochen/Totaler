@@ -53,6 +53,12 @@ Registry &registry()
 bool run(bool move, const QString &src, const QString &dst, Progress *progress, QString *error)
 {
     const FsPtr s = fsFor(src), d = fsFor(dst);
+    if (d->isReadOnly() || (move && s->isReadOnly())) {
+        if (error)
+            *error = QObject::tr("%1 jest tylko do odczytu.")
+                         .arg(d->isReadOnly() ? d->title() : s->title());
+        return false;
+    }
     const Transfer *t = find(*s, *d);
     if (!t) {
         if (error)

@@ -3,7 +3,7 @@
 A dual-pane file manager for Linux in the spirit of Total Commander, written in Qt5/C++.
 One window, a single application instance, everything reachable from the keyboard.
 
-> The user interface is currently in Polish.
+> Languages: Polish, English, Chinese (Simplified). Totaler follows the system language (English if it is not one of these); choose another one in *Settings → Language*.
 
 ## Features
 
@@ -22,6 +22,7 @@ One window, a single application instance, everything reachable from the keyboar
   - **Lost connection:** if the session expires or the network drops, Totaler shows one message with a **reconnect** option. Cancel really cancels, with no repeated password prompts.
   - **Saved machines:** add them with the **+** button or **Dyski → Dodaj maszynę zdalną...**. Hosts from `~/.ssh/config` also appear in the **Dyski** menu. Disconnect from the machine button at the left of the drive bar.
 - **Docker containers.** Running containers (local or on the panel's remote machine) appear in the drive list. You can browse them, copy files into and out of them, and open a terminal inside them.
+- **Archives** (zip, rar, 7z, tar, tar.gz/bz2/xz/zst, iso, cpio): Enter opens an archive like a folder, `..` leaves it. Read-only: browse, view (F3), copy out (F5, drag & drop), search by name. Archives inside containers or inside other archives are copied to a temporary folder first. Typing `/path/file.zip/dir` in the path bar opens that folder inside the archive.
 - **Embedded terminal (F9)** below the file list, opened in the active panel's folder.
 - **Drag & drop:**
   - between panels;
@@ -149,7 +150,7 @@ While the terminal has focus, every key goes to it (Ctrl+C, F-keys in `mc`/`htop
 Dependencies (Ubuntu / Debian):
 
 ```bash
-sudo apt install build-essential cmake qtbase5-dev qtdeclarative5-dev qml-module-termwidget
+sudo apt install build-essential cmake qtbase5-dev qtdeclarative5-dev qml-module-termwidget libarchive-dev qttools5-dev-tools
 ```
 
 Build and run:
@@ -182,6 +183,20 @@ The `.github/workflows/build-deb.yml` workflow builds the `.deb` package on Ubun
 
 The default version for local builds is set in `CMakeLists.txt` (`TOTALER_VERSION`).
 
+## Translations
+
+Polish is the source language (the texts in the code). Translations live in `translations/totaler_<lang>.ts`; the build turns them into `.qm` files (`build/translations/`, installed to `/usr/share/totaler/translations/`).
+
+After changing texts in the code, update the `.ts` files and translate the new entries (Qt Linguist or any editor):
+
+```bash
+/usr/lib/qt5/bin/lupdate -no-obsolete -locations none -source-language pl src \
+    -ts translations/totaler_en.ts translations/totaler_zh_CN.ts
+linguist translations/totaler_zh_CN.ts
+```
+
+A new language: add `translations/totaler_<code>.ts` to the `lupdate` command above and the language to `AppSettings::languages()` in `src/settingsdialog.cpp`.
+
 ## Project layout
 
 ```
@@ -199,8 +214,9 @@ src/
     localfs.*         this computer (LocalFs) and the shared base for mounted places
     remotefs.*        remote machine: sshfs for reading, cp/mv/rm/du run over SSH
     dockerfs.*        container, local or on a remote machine (docker exec)
+    archivefs.*       archive as a read-only folder (libarchive): archive:///path/file.zip//inside
     transfer.*        Transfer interface: copy/move between two file systems, adapter registry
-    adapters.*        same-fs, docker cp, mounted (sshfs), staged (via a temp dir on a middle machine)
+    adapters.*        same-fs, docker cp, archive extract, mounted (sshfs), staged (via a temp dir on a middle machine)
     progress.*        progress/cancel without widgets
   remote.*            remote machines: SSH ControlMaster, sshfs mount of /, commands over SSH
   sshconnect.*        saved remote machines, add/manage dialogs

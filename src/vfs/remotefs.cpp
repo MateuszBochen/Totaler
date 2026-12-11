@@ -22,7 +22,7 @@ FsPtr RemoteFs::forKey(const QString &key)
 
 FsPtr RemoteFs::forPath(const QString &path)
 {
-    if (isDocker(path))
+    if (isDocker(path) || isArchive(path))
         return nullptr;
     const QString key = Remote::keyOf(path);
     return key.isEmpty() ? nullptr : forKey(key);

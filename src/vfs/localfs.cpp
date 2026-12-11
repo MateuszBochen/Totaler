@@ -175,9 +175,9 @@ Command LocalFs::shellCommand(const QString &script) const
     return {QStringLiteral("sh"), {QStringLiteral("-c"), script}};
 }
 
-Command LocalFs::terminalCommand(const QString &) const
+Command LocalFs::terminalCommand(const QString &dir) const
 {
-    return {}; // lokalna powloka w katalogu
+    return {QString(), {}, dir}; // lokalna powloka w katalogu
 }
 
 }

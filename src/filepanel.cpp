@@ -103,7 +103,7 @@ FilePanel::FilePanel(QWidget *parent)
         const QString target = text.startsWith('/') || !Vfs::fsFor(text)->isMounted()
             ? text                              // bezwzgledna albo docker://...
             : Vfs::join(currentPath(), text);   // wzgledna do katalogu panelu
-        if (setPath(target))
+        if (setPath(Vfs::resolveArchive(target))) // "/x/a.zip/dir" - wnetrze archiwum
             focusView();
         else
             m_pathEdit->setText(Vfs::displayPath(currentPath()));
@@ -285,7 +285,13 @@ void FilePanel::openRow(int row)
         setPath(m_model->filePath(row));
     else {
         QString error;
-        if (!Vfs::openFile(m_model->filePath(row), &error) && !error.isEmpty())
+        // Archiwum (zip, rar, tar...) otwiera sie jak katalog
+        const QString archive = Vfs::openArchive(m_model->filePath(row), &error);
+        if (!archive.isEmpty()) {
+            setPath(archive);
+            return;
+        }
+        if (!error.isEmpty() || (!Vfs::openFile(m_model->filePath(row), &error) && !error.isEmpty()))
             QMessageBox::warning(this, tr("Otwórz"), error);
     }
 }

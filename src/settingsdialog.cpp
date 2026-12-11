@@ -1,6 +1,8 @@
 #include "settingsdialog.h"
 
 #include <QCheckBox>
+#include <QComboBox>
+#include <QLocale>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -23,6 +25,7 @@ AppSettings AppSettings::load()
     a.opacity = qBound(30, s.value("opacity", a.opacity).toInt(), 100);
     a.showHidden = s.value("showHidden", a.showHidden).toBool();
     a.fileManagerService = s.value("fileManagerService", a.fileManagerService).toBool();
+    a.language = s.value("language", a.language).toString();
     return a;
 }
 
@@ -35,6 +38,25 @@ void AppSettings::save() const
     s.setValue("opacity", opacity);
     s.setValue("showHidden", showHidden);
     s.setValue("fileManagerService", fileManagerService);
+    s.setValue("language", language);
+}
+
+QList<QPair<QString, QString>> AppSettings::languages()
+{
+    return {{QStringLiteral("pl"), QStringLiteral("Polski")},
+            {QStringLiteral("en"), QStringLiteral("English")},
+            {QStringLiteral("zh_CN"), QStringLiteral("中文（简体）")}};
+}
+
+QString AppSettings::effectiveLanguage(const QString &setting)
+{
+    if (!setting.isEmpty())
+        return setting;
+    const QString sys = QLocale::system().name(); // np. pl_PL, zh_CN, de_DE
+    for (const auto &l : languages())
+        if (sys == l.first || sys.section('_', 0, 0) == l.first.section('_', 0, 0))
+            return l.first;
+    return QStringLiteral("en");
 }
 
 SettingsDialog::SettingsDialog(const AppSettings &cur, QWidget *window)
@@ -100,6 +122,14 @@ SettingsDialog::SettingsDialog(const AppSettings &cur, QWidget *window)
         winForm->addRow(QString(), note);
     }
 
+    // --- Jezyk ---
+    m_language = new QComboBox(winBox);
+    m_language->addItem(tr("Język systemu"), QString());
+    for (const auto &l : AppSettings::languages())
+        m_language->addItem(l.second, l.first);
+    m_language->setCurrentIndex(qMax(0, m_language->findData(cur.language)));
+    winForm->insertRow(0, tr("Język:"), m_language);
+
     // --- Pliki ---
     auto *filesBox = new QGroupBox(tr("Pliki"), this);
     m_hidden = new QCheckBox(tr("Pokaż ukryte pliki (Ctrl+H)"), filesBox);
@@ -141,5 +171,6 @@ AppSettings SettingsDialog::result() const
     a.opacity = m_opacity->value();
     a.showHidden = m_hidden->isChecked();
     a.fileManagerService = m_fmService->isChecked();
+    a.language = m_language->currentData().toString();
     return a;
 }
